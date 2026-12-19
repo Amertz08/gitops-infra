@@ -11,6 +11,9 @@ import (
 type Outputs struct {
 	ServerCertArn pulumi.StringOutput
 	ClientCaArn   pulumi.StringOutput
+	CaCertPem     pulumi.StringOutput
+	ClientCertPem pulumi.StringOutput
+	ClientKeyPem  pulumi.StringOutput
 }
 
 // New generates a self-signed CA and a server certificate signed by that CA,
@@ -98,8 +101,48 @@ func New(ctx *pulumi.Context, env string, opts ...pulumi.ResourceOption) (*Outpu
 		return nil, err
 	}
 
+	// Operator client private key
+	clientKey, err := tls.NewPrivateKey(ctx, fmt.Sprintf("%s-vpn-client-key", env), &tls.PrivateKeyArgs{
+		Algorithm: pulumi.String("RSA"),
+		RsaBits:   pulumi.Int(2048),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	// Operator client CSR
+	clientCSR, err := tls.NewCertRequest(ctx, fmt.Sprintf("%s-vpn-client-csr", env), &tls.CertRequestArgs{
+		PrivateKeyPem: clientKey.PrivateKeyPem,
+		Subject: &tls.CertRequestSubjectArgs{
+			CommonName: pulumi.String(fmt.Sprintf("%s-vpn-client", env)),
+		},
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	// Client certificate signed by CA. Re-issued by pulumi up within 30 days of expiry.
+	clientCert, err := tls.NewLocallySignedCert(ctx, fmt.Sprintf("%s-vpn-client-cert", env), &tls.LocallySignedCertArgs{
+		CertRequestPem:      clientCSR.CertRequestPem,
+		CaPrivateKeyPem:     caKey.PrivateKeyPem,
+		CaCertPem:           caCert.CertPem,
+		ValidityPeriodHours: pulumi.Int(8760),
+		EarlyRenewalHours:   pulumi.Int(720),
+		AllowedUses: pulumi.StringArray{
+			pulumi.String("digital_signature"),
+			pulumi.String("key_encipherment"),
+			pulumi.String("client_auth"),
+		},
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Outputs{
 		ServerCertArn: serverAcm.Arn,
 		ClientCaArn:   caAcm.Arn,
+		CaCertPem:     caCert.CertPem,
+		ClientCertPem: clientCert.CertPem,
+		ClientKeyPem:  clientKey.PrivateKeyPem,
 	}, nil
 }

@@ -186,6 +186,9 @@ pulumi config set --secret networking:vpnClientCaArn  arn:aws:acm:...
 # Also update networking:opsStackRef in Pulumi.qa.yaml and Pulumi.prod.yaml
 # to match your Pulumi org: <org>/networking/ops  (run: pulumi whoami)
 
+# Each stack also needs networking:natGatewayCount and networking:tgwSubnetCidrs
+# (see Pulumi.<stack>.yaml). Default tags (Environment, ManagedBy) come from aws:defaultTags.
+
 pulumi stack select ops  && pulumi up   # ~25 min — VPN association is slow
 pulumi stack select qa   && pulumi up
 pulumi stack select prod && pulumi up
@@ -204,6 +207,15 @@ pulumi stack select ops
 pulumi stack output kubeconfig --show-secrets > ~/.kube/mgmt-config
 export KUBECONFIG=~/.kube/mgmt-config
 ```
+
+Connect the Client VPN with the generated client config (CA, client cert and key for the operator; treat as a secret):
+
+```bash
+pulumi stack select ops
+pulumi stack output vpnClientConfig --show-secrets > ~/.config/vpn/gitops-ops.ovpn
+```
+
+Spoke clusters (qa, prod) only allow the API on 443 from the ops VPC CIDR (10.0.0.0/16); VPN clients reach them through the ops VPC via the Transit Gateway.
 
 ## Bootstrap (initial cluster setup)
 

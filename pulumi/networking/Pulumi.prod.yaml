@@ -13,3 +13,11 @@ config:
   networking:eksInstanceType: m5.xlarge
   networking:eksNodeCount: 3
   networking:opsStackRef: Amertz08/networking/ops
+  aws:defaultTags:
+    tags:
+      Environment: prod
+      ManagedBy: Pulumi
+  networking:natGatewayCount: "2"
+  networking:tgwSubnetCidrs:
+    - 10.2.130.0/28
+    - 10.2.130.16/28
