@@ -62,12 +62,14 @@ func deployOps(ctx *pulumi.Context) error {
 	}
 
 	err = tgw.NewVpcAttachment(ctx, "ops-tgw-attach", tgw.VpcAttachmentArgs{
-		Env:                  "ops",
-		TgwId:                tgwOut.TgwId,
-		VpcId:                vpcOut.VpcId,
-		PrivateSubnetIds:     vpcOut.PrivateSubnetIds,
-		PrivateRouteTableIds: vpcOut.PrivateRouteTableIds,
-		DestinationCidrs:     []string{"10.1.0.0/16", "10.2.0.0/16"},
+		Env:                      "ops",
+		TgwId:                    tgwOut.TgwId,
+		VpcId:                    vpcOut.VpcId,
+		PrivateSubnetIds:         vpcOut.PrivateSubnetIds,
+		PrivateRouteTableIds:     vpcOut.PrivateRouteTableIds,
+		DestinationCidrs:         []string{"10.1.0.0/16", "10.2.0.0/16"},
+		AssociationRouteTableId:  tgwOut.HubRouteTableId,
+		PropagationRouteTableIds: []pulumi.StringInput{tgwOut.SpokeRouteTableId},
 	})
 	if err != nil {
 		return err
@@ -101,6 +103,8 @@ func deployOps(ctx *pulumi.Context) error {
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
 	ctx.Export("transitGatewayId", tgwOut.TgwId)
+	ctx.Export("tgwHubRouteTableId", tgwOut.HubRouteTableId)
+	ctx.Export("tgwSpokeRouteTableId", tgwOut.SpokeRouteTableId)
 	ctx.Export("vpnEndpointId", vpnOut.EndpointId)
 	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
 
@@ -146,13 +150,9 @@ func deploySpoke(ctx *pulumi.Context) error {
 		return err
 	}
 
-	tgwId := opsRef.GetOutput(pulumi.String("transitGatewayId")).
-		ApplyT(func(v interface{}) string { return v.(string) }).(pulumi.StringOutput)
-
-	destCidrs := map[string][]string{
-		"qa":   {"10.0.0.0/16", "10.2.0.0/16", "172.16.0.0/22"},
-		"prod": {"10.0.0.0/16", "10.1.0.0/16", "172.16.0.0/22"},
-	}
+	tgwId := opsRef.GetStringOutput(pulumi.String("transitGatewayId"))
+	hubRtId := opsRef.GetStringOutput(pulumi.String("tgwHubRouteTableId"))
+	spokeRtId := opsRef.GetStringOutput(pulumi.String("tgwSpokeRouteTableId"))
 
 	err = tgw.NewVpcAttachment(ctx, fmt.Sprintf("%s-tgw-attach", env), tgw.VpcAttachmentArgs{
 		Env:                  env,
@@ -160,7 +160,10 @@ func deploySpoke(ctx *pulumi.Context) error {
 		VpcId:                vpcOut.VpcId,
 		PrivateSubnetIds:     vpcOut.PrivateSubnetIds,
 		PrivateRouteTableIds: vpcOut.PrivateRouteTableIds,
-		DestinationCidrs:     destCidrs[env],
+		// Spokes route only to ops and the VPN client range; never to the other spoke.
+		DestinationCidrs:         []string{"10.0.0.0/16", "172.16.0.0/22"},
+		AssociationRouteTableId:  spokeRtId,
+		PropagationRouteTableIds: []pulumi.StringInput{hubRtId},
 	})
 	if err != nil {
 		return err
