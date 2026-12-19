@@ -62,12 +62,12 @@ func deployOps(ctx *pulumi.Context) error {
 	}
 
 	err = tgw.NewVpcAttachment(ctx, "ops-tgw-attach", tgw.VpcAttachmentArgs{
-		Env:                  "ops",
-		TgwId:                tgwOut.TgwId,
-		VpcId:                vpcOut.VpcId,
-		PrivateSubnetIds:     vpcOut.PrivateSubnetIds,
-		PrivateRouteTableIds: vpcOut.PrivateRouteTableIds,
-		DestinationCidrs:     []string{"10.1.0.0/16", "10.2.0.0/16"},
+		Env:                      "ops",
+		TgwId:                    tgwOut.TgwId,
+		VpcId:                    vpcOut.VpcId,
+		PrivateSubnetIds:         vpcOut.PrivateSubnetIds,
+		PrivateRouteTableIds:     vpcOut.PrivateRouteTableIds,
+		DestinationCidrs:         []string{"10.1.0.0/16", "10.2.0.0/16"},
 		AssociationRouteTableId:  tgwOut.HubRouteTableId,
 		PropagationRouteTableIds: []pulumi.StringInput{tgwOut.SpokeRouteTableId},
 	})
