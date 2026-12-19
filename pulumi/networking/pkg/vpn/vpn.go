@@ -12,10 +12,10 @@ type Args struct {
 	Env              string
 	VpcId            pulumi.StringInput
 	PrivateSubnetIds pulumi.StringArrayInput
-	ServerCertArn  pulumi.StringInput
-	ClientCaArn    pulumi.StringInput
-	ClientCidr     string // CIDR assigned to VPN clients, e.g. "172.16.0.0/22"
-	AuthorizedCidr string // traffic authorisation CIDR, e.g. "10.0.0.0/8"
+	ServerCertArn    pulumi.StringInput
+	ClientCaArn      pulumi.StringInput
+	ClientCidr       string // CIDR assigned to VPN clients, e.g. "172.16.0.0/22"
+	AuthorizedCidr   string // traffic authorisation CIDR, e.g. "10.0.0.0/8"
 	// SpokeVpcCidrs are added as VPN routes so clients can reach spoke VPCs via TGW.
 	SpokeVpcCidrs []string
 }
@@ -52,8 +52,8 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		VpcId:                args.VpcId,
 		AuthenticationOptions: ec2clientvpn.EndpointAuthenticationOptionArray{
 			&ec2clientvpn.EndpointAuthenticationOptionArgs{
-				Type:                           pulumi.String("certificate-authentication"),
-				RootCertificateChainArn:        args.ClientCaArn,
+				Type:                    pulumi.String("certificate-authentication"),
+				RootCertificateChainArn: args.ClientCaArn,
 			},
 		},
 		ConnectionLogOptions: &ec2clientvpn.EndpointConnectionLogOptionsArgs{

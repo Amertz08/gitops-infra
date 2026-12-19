@@ -28,8 +28,8 @@ func New(ctx *pulumi.Context, env string, opts ...pulumi.ResourceOption) (*Outpu
 
 	// Self-signed CA certificate
 	caCert, err := tls.NewSelfSignedCert(ctx, fmt.Sprintf("%s-vpn-ca-cert", env), &tls.SelfSignedCertArgs{
-		PrivateKeyPem:      caKey.PrivateKeyPem,
-		IsCaCertificate:    pulumi.Bool(true),
+		PrivateKeyPem:       caKey.PrivateKeyPem,
+		IsCaCertificate:     pulumi.Bool(true),
 		ValidityPeriodHours: pulumi.Int(87600), // 10 years
 		AllowedUses: pulumi.StringArray{
 			pulumi.String("cert_signing"),
