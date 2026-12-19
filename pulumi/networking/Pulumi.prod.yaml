@@ -10,8 +10,8 @@ config:
   networking:privateSubnetCidrs:
     - 10.2.0.0/20
     - 10.2.16.0/20
-  networking:eksInstanceType: m5.xlarge
-  networking:eksNodeCount: 3
+  networking:eksInstanceType: m5.large
+  networking:eksNodeCount: 2
   networking:opsStackRef: Amertz08/networking/ops
   aws:defaultTags:
     tags:
