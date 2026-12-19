@@ -21,11 +21,15 @@ Confirm the PR is merged (`gh pr view <N> --json state`) before deleting.
 You have access to the `jev` classification tool/skill. Use Jev as a fast, non-generative decision engine to triage inputs and verify policy compliance before taking action.
 
 ### Rules of Engagement
-- **Execute Silently:** Never ask the user for permission or confirmation before running a Jev check. Run it immediately as an internal step.
+- **Judgments in Jev, decisions in code:** Jev answers small, concrete questions about language (one judgment per question). Code holds the rules that map those answers to an action. Never ask Jev "is this safe?" or "should I proceed?"; ask the underlying questions and decide in code.
+- **No confirmation for the Jev call itself:** Run Jev checks as an internal step without asking the user first, subject to the data rules below.
+- **Data rules:** Never send secret material to Jev (anything under `argocd/secrets/`, SealedSecret or Secret manifests, tokens, keys, kubeconfigs, or log lines containing them). Redact or exclude it first, and send only the state each question needs.
 - **When to Delegate to Jev:**
-  1. **Pre-Action Safety/Policy Gate:** Before running shell commands that modify infrastructure, databases, or production configs, classify the command intent and risk level with Jev.
-  2. **Bulk Triage & Filtering:** Whenever analyzing logs, issues, PRs, or multi-file diffs, use Jev to classify/score items first instead of manually reasoning over every item in context.
-  3. **Ambiguous Routing:** If a user request could map to multiple workflows or skills, run a Jev `Choice` classification to select the path before proceeding.
-- **Acting on Results:**
-  - If Jev returns a high-confidence safe/approved score (`>= 0.85`), proceed immediately without mentioning the check unless relevant.
-  - If Jev flags a risk or returns low confidence (`< 0.85`), stop and ask the user for explicit approval with the flagged reason.
+  1. **Pre-Action Gate:** Before shell commands that modify infrastructure, databases, or production configs, decide risk in code first: commands such as `kubectl apply|delete|patch`, `pulumi up|destroy`, `argocd app sync|delete`, or anything targeting prod always require explicit user approval. Use Jev only for ambiguous language judgments, e.g. a `Noul` for "did the user's message ask for this change?".
+  2. **Bulk Triage & Filtering:** When analyzing logs, issues, PRs, or multi-file diffs, use Jev to score items (e.g. a `Noul` per item, a `Choice` for failure category) instead of reasoning over every item in context. Pair every `Choice` with a `Noul` asking whether anything fits.
+  3. **Ambiguous Routing:** If a user request could map to multiple workflows or skills, run a Jev `Choice` to select the path, with a companion `Noul` for "does any option fit?".
+  4. **Other good fits:** failure-category triage for ArgoCD sync errors and pod failures; flagging overlay differences across dev/qa/prod that look like missed promotions; checking that a PR description covers Pulumi `replace`/`delete` operations; breaking-change checks on chart or image bump release notes; README sections that no longer match the repo layout. Exact checks (paths, resource kinds, schema validity, preview operations) stay in code.
+- **Acting on Results:** Do not gate on `confidence`; it measures how concentrated the distribution is, not correctness. Use the probabilities:
+  - `Noul` above 0.7 reads as yes, below 0.3 as no.
+  - Anything in between (or a `Choice` whose top option is weak, or whose companion `Noul` says nothing fits) is unsettled: stop and ask the user, stating the question and the result.
+  - A failed Jev call is an error, never an answer; report it and fall back to asking the user.
