@@ -7,7 +7,7 @@ GitOps infrastructure repository. ArgoCD watches this repo and reconciles all ch
 | Directory | Purpose |
 |---|---|
 | `pulumi/networking/` | Pulumi Go IaC — VPCs, Transit Gateway, Client VPN, EKS clusters |
-| `argocd/install/` | ArgoCD installation (Kustomize overlay, self-managed) |
+| `argocd/secrets/` | Secrets for the `argocd` namespace (SealedSecrets, e.g. `github-token`) |
 | `argocd/apps/` | ArgoCD Application and ApplicationSet manifests |
 | `argocd/root.yaml` | App of Apps root — auto-registers everything in `argocd/apps/` |
 | `infrastructure/` | Cluster infrastructure managed by ArgoCD |
@@ -16,7 +16,7 @@ GitOps infrastructure repository. ArgoCD watches this repo and reconciles all ch
 
 ### Infrastructure components
 
-- **ArgoCD v3.4.2** — GitOps controller, self-manages from `argocd/install/`
+- **Argo CD** — AWS-managed EKS capability on the ops cluster, SSO via IAM Identity Center
 - **Envoy Gateway v1.2.0** — Kubernetes Gateway API implementation
 - **Sealed Secrets** — Encrypt secrets with a cluster key so they can be committed to Git
 
@@ -113,10 +113,10 @@ kubectl create secret generic github-token \
   --from-literal=token=<YOUR_GITHUB_PAT> \
   -n argocd \
   -o yaml \
-  | kubeseal --format yaml > argocd/install/github-token-sealed.yaml
+  | kubeseal --format yaml > argocd/secrets/github-token-sealed.yaml
 ```
 
-3. Add `github-token-sealed.yaml` to `argocd/install/kustomization.yaml` under `resources:`
+3. Add `github-token-sealed.yaml` to `argocd/secrets/kustomization.yaml` under `resources:`
 4. Commit and push — ArgoCD will deploy the SealedSecret and the controller will decrypt it
 
 ### App repo CI contract
@@ -193,7 +193,7 @@ pulumi stack select prod && pulumi up
 
 | Stack | VPC CIDR | EKS cluster | Notes |
 |-------|----------|-------------|-------|
-| ops | 10.0.0.0/16 | mgmt (hosts ArgoCD) | owns TGW + Client VPN |
+| ops | 10.0.0.0/16 | mgmt (hosts Argo CD capability) | owns TGW + Client VPN |
 | qa | 10.1.0.0/16 | qa | attaches to TGW |
 | prod | 10.2.0.0/16 | prod | attaches to TGW |
 
@@ -207,73 +207,35 @@ export KUBECONFIG=~/.kube/mgmt-config
 
 ## Bootstrap (initial cluster setup)
 
-Run these steps once after the Pulumi stacks are up. ArgoCD runs on the **mgmt cluster** (ops stack) and manages the qa and prod clusters remotely.
-
-> **HA install**: The mgmt cluster should have at least 3 nodes so Redis HA sentinel pods (3 replicas) and server/repo-server pod anti-affinity rules can spread across nodes. Pods will still schedule on fewer nodes but without true failure isolation.
+Argo CD is the AWS-managed EKS capability on the ops cluster, signed in through IAM Identity Center. Clusters are registered by EKS ARN, and applications target them by name. Only the ops stack's private API is reachable, so connect the Client VPN first.
 
 ```bash
-# 1. On the mgmt cluster — install ArgoCD
-kubectl apply --server-side -k argocd/install/
+# 1. Point kubectl at the ops cluster
+pulumi stack output kubeconfig --show-secrets --stack ops > ~/.kube/mgmt-config
+export KUBECONFIG=~/.kube/mgmt-config
 
-# 2. Wait for all ArgoCD HA components
-kubectl -n argocd rollout status deployment/argocd-server
-kubectl -n argocd rollout status deployment/argocd-repo-server
-kubectl -n argocd rollout status deployment/argocd-applicationset-controller
-kubectl -n argocd rollout status statefulset/argocd-application-controller
+# 2. Register the clusters (ops is local, qa and prod are remote)
+for c in ops:in-cluster qa:qa-cluster prod:prod-cluster; do
+  stack=${c%%:*}; name=${c#*:}
+  kubectl -n argocd create secret generic "$name" \
+    --from-literal=name="$name" \
+    --from-literal=server="$(pulumi stack output clusterArn --stack "$stack")" \
+    --from-literal=project=default
+  kubectl -n argocd label secret "$name" argocd.argoproj.io/secret-type=cluster
+done
 
-# 3. Get the initial admin password
-kubectl -n argocd get secret argocd-initial-admin-secret \
-  -o jsonpath="{.data.password}" | base64 -d && echo
-
-# 4. Log in with the argocd CLI
-argocd login <ARGOCD_URL>
-
-# 5. Register the app clusters (run once per cluster)
-# Retrieve kubeconfigs from Pulumi stack outputs:
-#   pulumi stack select qa   && pulumi stack output kubeconfig --show-secrets > /tmp/qa-kube
-#   pulumi stack select prod && pulumi stack output kubeconfig --show-secrets > /tmp/prod-kube
-argocd cluster add <QA_KUBECONFIG_CONTEXT>   --name qa-cluster
-argocd cluster add <PROD_KUBECONFIG_CONTEXT> --name prod-cluster
-
-# 6. Register the self-managing Application
-kubectl apply -f argocd/apps/argocd.yaml
-
-# 7. Bootstrap Envoy Gateway on mgmt cluster
-#    (ArgoCD will manage it on all clusters after step 8, but the mgmt cluster
-#    needs it running before the root Application can sync the HTTPRoute)
-kubectl apply --server-side \
-  -f https://github.com/envoyproxy/gateway/releases/download/v1.2.0/install.yaml
-
-# 8. (Recommended) Bootstrap cert-manager on mgmt cluster before registering root.
-#    This prevents the ArgoCD self-managing Application from briefly showing degraded
-#    due to the Certificate resource in argocd/install/ referencing cert-manager CRDs
-#    that don't exist yet. Skip this step if you're okay with eventual consistency.
-kubectl apply --server-side -k infrastructure/cert-manager/
-
-# 9. Register the App of Apps root (auto-registers everything else)
+# 3. Register the App of Apps root (auto-registers everything else)
 kubectl apply -f argocd/root.yaml
 ```
 
-After step 9, ArgoCD manages everything: it deploys Sealed Secrets, Envoy Gateway, and cert-manager to the appropriate clusters automatically, and syncs app workloads to the qa and prod clusters based on their overlay path.
+After step 3, `root` syncs `argocd/apps/`: cert-manager, `argocd-secrets`, Envoy Gateway and Sealed Secrets on the clusters they target, plus the qa and prod application sets.
 
-To keep cluster registrations in Git (so they survive a mgmt cluster rebuild), seal and commit the cluster secrets ArgoCD created:
+Check status with `kubectl -n argocd get applications`.
 
-```bash
-kubectl get secret -n argocd -l argocd.argoproj.io/secret-type=cluster \
-  -o yaml | kubeseal --format yaml > argocd/install/cluster-secrets-sealed.yaml
-# Add cluster-secrets-sealed.yaml to argocd/install/kustomization.yaml resources
-```
+## Accessing the Argo CD UI
 
-## Accessing the ArgoCD UI
-
-The Gateway API route is configured for `argocd.local`. Once the LoadBalancer IP is assigned:
-
-- **HTTPS**: `https://argocd.local` (self-signed cert — accept the browser warning)
-- **HTTP**: automatically redirects to HTTPS
-
-On a local cluster without a cloud LoadBalancer, use port-forward instead:
+The URL is hosted by AWS. Get it from the ops stack and sign in through IAM Identity Center. Members of the admin group get the ADMIN role.
 
 ```bash
-kubectl -n argocd port-forward svc/argocd-server 8080:80
-# Open http://localhost:8080
+pulumi stack output argocdServerUrl --stack ops
 ```

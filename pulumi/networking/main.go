@@ -50,7 +50,12 @@ func deployOps(ctx *pulumi.Context) error {
 		PrivateSubnetIds: vpcOut.PrivateSubnetIds,
 		InstanceType:     cfg.Require("eksInstanceType"),
 		NodeCount:        cfg.RequireInt("eksNodeCount"),
-		PublicEndpoint:   true,
+		ApiAllowedCidrs:  []string{cfg.Require("vpcCidr")},
+		ArgoCd: &eks.ArgoCdArgs{
+			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),
+			IdcRegion:      cfg.Require("argocdIdcRegion"),
+			AdminGroupId:   cfg.Require("argocdAdminGroupId"),
+		},
 	})
 	if err != nil {
 		return err
@@ -99,9 +104,12 @@ func deployOps(ctx *pulumi.Context) error {
 	ctx.Export("publicSubnetIds", vpcOut.PublicSubnetIds)
 	ctx.Export("privateSubnetIds", vpcOut.PrivateSubnetIds)
 	ctx.Export("clusterName", eksOut.ClusterName)
+	ctx.Export("clusterArn", eksOut.ClusterArn)
 	ctx.Export("clusterEndpoint", eksOut.ClusterEndpoint)
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
+	ctx.Export("argocdCapabilityRoleArn", eksOut.ArgoCdRoleArn)
+	ctx.Export("argocdServerUrl", eksOut.ArgoCdServerUrl)
 	ctx.Export("transitGatewayId", tgwOut.TgwId)
 	ctx.Export("tgwHubRouteTableId", tgwOut.HubRouteTableId)
 	ctx.Export("tgwSpokeRouteTableId", tgwOut.SpokeRouteTableId)
@@ -131,20 +139,24 @@ func deploySpoke(ctx *pulumi.Context) error {
 		return err
 	}
 
+	opsRef, err := pulumi.NewStackReference(ctx, "ops-stack", &pulumi.StackReferenceArgs{
+		Name: pulumi.String(cfg.Require("opsStackRef")),
+	})
+	if err != nil {
+		return err
+	}
+
+	argocdRoleArn := opsRef.GetStringOutput(pulumi.String("argocdCapabilityRoleArn"))
+
 	eksOut, err := eks.New(ctx, eks.Args{
 		Env:              env,
 		VpcId:            vpcOut.VpcId,
 		PrivateSubnetIds: vpcOut.PrivateSubnetIds,
 		InstanceType:     cfg.Require("eksInstanceType"),
 		NodeCount:        cfg.RequireInt("eksNodeCount"),
-		PublicEndpoint:   false,
-	})
-	if err != nil {
-		return err
-	}
-
-	opsRef, err := pulumi.NewStackReference(ctx, "ops-stack", &pulumi.StackReferenceArgs{
-		Name: pulumi.String(cfg.Require("opsStackRef")),
+		// The ops VPC: VPN clients arrive SNATed from it, and ops workloads reach spokes over the TGW.
+		ApiAllowedCidrs: []string{"10.0.0.0/16"},
+		ArgoCdRoleArn:   argocdRoleArn,
 	})
 	if err != nil {
 		return err
@@ -174,6 +186,7 @@ func deploySpoke(ctx *pulumi.Context) error {
 	ctx.Export("publicSubnetIds", vpcOut.PublicSubnetIds)
 	ctx.Export("privateSubnetIds", vpcOut.PrivateSubnetIds)
 	ctx.Export("clusterName", eksOut.ClusterName)
+	ctx.Export("clusterArn", eksOut.ClusterArn)
 	ctx.Export("clusterEndpoint", eksOut.ClusterEndpoint)
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
