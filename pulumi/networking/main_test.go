@@ -80,11 +80,15 @@ func stackConfig(octet string) map[string]string {
 		"networking:argocdIdcInstanceArn": "arn:aws:sso:::instance/ssoins-72232d93522832a8",
 		"networking:argocdIdcRegion":      "us-east-1",
 		"networking:argocdAdminGroupId":   "d4980448-70e1-70f7-be68-c0ba71b75f2f",
+		"networking:natGatewayCount":      "2",
+		"networking:tgwSubnetCidrs":       `["10.` + octet + `.130.0/28","10.` + octet + `.130.16/28"]`,
+		"networking:spokeVpcCidrs":        `["10.1.0.0/16","10.2.0.0/16"]`,
 	}
 }
 
 func opsStackOutputs() resource.PropertyMap {
 	return resource.NewPropertyMapFromMap(map[string]interface{}{
+		"vpcCidr":                 "10.0.0.0/16",
 		"transitGatewayId":        "main-tgw_id",
 		"tgwHubRouteTableId":      "tgw-hub-rt_id",
 		"tgwSpokeRouteTableId":    "tgw-spoke-rt_id",
@@ -194,18 +198,18 @@ func TestSpokesCannotReachEachOther(t *testing.T) {
 			assertOnlyLink(t, "association", ofType(rs, assocType), attachment, "tgw-spoke-rt_id")
 			assertOnlyLink(t, "propagation", ofType(rs, propType), attachment, "tgw-hub-rt_id")
 
-			want := map[string]int{"10.0.0.0/16": 2, "172.16.0.0/22": 2}
+			// Spokes route only to ops; VPN clients are SNAT'd inside ops so they need no route.
 			got := map[string]int{}
 			for _, r := range ofType(rs, vpcRouteType) {
 				if v, ok := r.Inputs["transitGatewayId"]; ok && v.IsString() {
 					got[input(r, "destinationCidrBlock").StringValue()]++
 				}
 			}
+			if len(got) != 1 || got["10.0.0.0/16"] != 2 {
+				t.Errorf("TGW-bound VPC routes = %v, want only 10.0.0.0/16 on 2 route tables", got)
+			}
 			if got[tc.otherSpokeCidr] != 0 {
 				t.Errorf("%s routes %s to the TGW", tc.stack, tc.otherSpokeCidr)
-			}
-			if len(got) != len(want) || got["10.0.0.0/16"] != 2 || got["172.16.0.0/22"] != 2 {
-				t.Errorf("TGW-bound VPC routes = %v, want %v", got, want)
 			}
 		})
 	}

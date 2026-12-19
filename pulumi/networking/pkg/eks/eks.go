@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/tags"
 	awseks "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/eks"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	awsvpc "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/vpc"
@@ -25,7 +26,7 @@ type Args struct {
 	InstanceType     string
 	NodeCount        int
 	// ApiAllowedCidrs may reach the private API endpoint on 443 (VPN clients arrive SNATed from the ops VPC).
-	ApiAllowedCidrs []string
+	ApiAllowedCidrs pulumi.StringArray
 	// ArgoCd, when non-nil, installs the managed Argo CD capability on this cluster (ops only).
 	ArgoCd *ArgoCdArgs
 	// ArgoCdRoleArn, when non-nil, grants that remote Argo CD capability role cluster-admin on this cluster (qa/prod).
@@ -67,7 +68,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 
 	clusterRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-cluster-role", env), &iam.RoleArgs{
 		AssumeRolePolicy: pulumi.String(string(clusterRoleDoc)),
-		Tags:             resourceTags(env, fmt.Sprintf("%s-cluster-role", env)),
+		Tags:             tags.Name(fmt.Sprintf("%s-cluster-role", env)),
 	}, opts...)
 	if err != nil {
 		return nil, err
@@ -93,7 +94,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			AuthenticationMode:                      pulumi.String("API_AND_CONFIG_MAP"),
 			BootstrapClusterCreatorAdminPermissions: pulumi.Bool(true),
 		},
-		Tags: resourceTags(env, fmt.Sprintf("%s-cluster", env)),
+		Tags: tags.Name(fmt.Sprintf("%s-cluster", env)),
 	}, append(opts, pulumi.DependsOn([]pulumi.Resource{clusterRole}))...)
 	if err != nil {
 		return nil, err
@@ -103,12 +104,12 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		name := fmt.Sprintf("%s-api-ingress-%d", env, i)
 		_, err = awsvpc.NewSecurityGroupIngressRule(ctx, name, &awsvpc.SecurityGroupIngressRuleArgs{
 			SecurityGroupId: cluster.VpcConfig.ClusterSecurityGroupId().Elem(),
-			CidrIpv4:        pulumi.String(cidr),
+			CidrIpv4:        cidr.ToStringOutput(),
 			IpProtocol:      pulumi.String("tcp"),
 			FromPort:        pulumi.Int(443),
 			ToPort:          pulumi.Int(443),
 			Description:     pulumi.String("Kubernetes API from VPN/ops"),
-			Tags:            resourceTags(env, name),
+			Tags:            tags.Name(name),
 		}, opts...)
 		if err != nil {
 			return nil, err
@@ -122,7 +123,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		Url:             oidcIssuer,
 		ClientIdLists:   pulumi.StringArray{pulumi.String("sts.amazonaws.com")},
 		ThumbprintLists: pulumi.StringArray{pulumi.String("9e99a48a9960b14926bb7f3b02e22da2b0ab7280")},
-		Tags:            resourceTags(env, fmt.Sprintf("%s-oidc", env)),
+		Tags:            tags.Name(fmt.Sprintf("%s-oidc", env)),
 	}, opts...)
 	if err != nil {
 		return nil, err
@@ -145,7 +146,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 
 	nodeRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-node-role", env), &iam.RoleArgs{
 		AssumeRolePolicy: pulumi.String(string(nodeRoleDoc)),
-		Tags:             resourceTags(env, fmt.Sprintf("%s-node-role", env)),
+		Tags:             tags.Name(fmt.Sprintf("%s-node-role", env)),
 	}, opts...)
 	if err != nil {
 		return nil, err
@@ -177,7 +178,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			MinSize:     pulumi.Int(1),
 			MaxSize:     pulumi.Int(args.NodeCount + 2),
 		},
-		Tags: resourceTags(env, fmt.Sprintf("%s-nodes", env)),
+		Tags: tags.Name(fmt.Sprintf("%s-nodes", env)),
 	}, append(opts, pulumi.DependsOn([]pulumi.Resource{cluster, nodeRole}))...)
 	if err != nil {
 		return nil, err
@@ -189,7 +190,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		AddonName:                pulumi.String("eks-pod-identity-agent"),
 		ResolveConflictsOnCreate: pulumi.String("OVERWRITE"),
 		ResolveConflictsOnUpdate: pulumi.String("OVERWRITE"),
-		Tags:                     resourceTags(env, fmt.Sprintf("%s-pod-identity-agent", env)),
+		Tags:                     tags.Name(fmt.Sprintf("%s-pod-identity-agent", env)),
 	}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
 	if err != nil {
 		return nil, err
@@ -214,7 +215,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 
 		capRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-argocd-capability-role", env), &iam.RoleArgs{
 			AssumeRolePolicy: pulumi.String(string(capRoleDoc)),
-			Tags:             resourceTags(env, fmt.Sprintf("%s-argocd-capability-role", env)),
+			Tags:             tags.Name(fmt.Sprintf("%s-argocd-capability-role", env)),
 		}, opts...)
 		if err != nil {
 			return nil, err
@@ -246,7 +247,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 					},
 				},
 			},
-			Tags: resourceTags(env, fmt.Sprintf("%s-argocd", env)),
+			Tags: tags.Name(fmt.Sprintf("%s-argocd", env)),
 		}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
 		if err != nil {
 			return nil, err
@@ -271,7 +272,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			ClusterName:  cluster.Name,
 			PrincipalArn: args.ArgoCdRoleArn,
 			Type:         pulumi.String("STANDARD"),
-			Tags:         resourceTags(env, fmt.Sprintf("%s-argocd-access-entry", env)),
+			Tags:         tags.Name(fmt.Sprintf("%s-argocd-access-entry", env)),
 		}, opts...)
 		if err != nil {
 			return nil, err
@@ -329,12 +330,4 @@ users:
 	out.OidcProviderArn = oidcProvider.Arn
 	out.Kubeconfig = kubeconfig
 	return out, nil
-}
-
-func resourceTags(env, name string) pulumi.StringMap {
-	return pulumi.StringMap{
-		"Environment": pulumi.String(env),
-		"ManagedBy":   pulumi.String("Pulumi"),
-		"Name":        pulumi.String(name),
-	}
 }

@@ -25,21 +25,37 @@ func main() {
 	})
 }
 
-func deployOps(ctx *pulumi.Context) error {
-	cfg := config.New(ctx, "networking")
-
-	var azs, publicCidrs, privateCidrs []string
+// newVpc builds the VPC for a stack from the networking config.
+func newVpc(ctx *pulumi.Context, cfg *config.Config, env string) (*vpc.Outputs, error) {
+	var azs, publicCidrs, privateCidrs, tgwCidrs []string
 	cfg.RequireObject("availabilityZones", &azs)
 	cfg.RequireObject("publicSubnetCidrs", &publicCidrs)
 	cfg.RequireObject("privateSubnetCidrs", &privateCidrs)
+	cfg.RequireObject("tgwSubnetCidrs", &tgwCidrs)
 
-	vpcOut, err := vpc.New(ctx, vpc.Args{
-		Env:                "ops",
+	return vpc.New(ctx, vpc.Args{
+		Env:                env,
 		CidrBlock:          cfg.Require("vpcCidr"),
 		AvailabilityZones:  azs,
 		PublicSubnetCidrs:  publicCidrs,
 		PrivateSubnetCidrs: privateCidrs,
+		TgwSubnetCidrs:     tgwCidrs,
+		NatGatewayCount:    cfg.RequireInt("natGatewayCount"),
 	})
+}
+
+func toInputs(ss []string) []pulumi.StringInput {
+	out := make([]pulumi.StringInput, len(ss))
+	for i, s := range ss {
+		out[i] = pulumi.String(s)
+	}
+	return out
+}
+
+func deployOps(ctx *pulumi.Context) error {
+	cfg := config.New(ctx, "networking")
+
+	vpcOut, err := newVpc(ctx, cfg, "ops")
 	if err != nil {
 		return err
 	}
@@ -50,7 +66,7 @@ func deployOps(ctx *pulumi.Context) error {
 		PrivateSubnetIds: vpcOut.PrivateSubnetIds,
 		InstanceType:     cfg.Require("eksInstanceType"),
 		NodeCount:        cfg.RequireInt("eksNodeCount"),
-		ApiAllowedCidrs:  []string{cfg.Require("vpcCidr")},
+		ApiAllowedCidrs:  pulumi.StringArray{pulumi.String(cfg.Require("vpcCidr"))},
 		ArgoCd: &eks.ArgoCdArgs{
 			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),
 			IdcRegion:      cfg.Require("argocdIdcRegion"),
@@ -61,18 +77,20 @@ func deployOps(ctx *pulumi.Context) error {
 		return err
 	}
 
-	tgwOut, err := tgw.NewTransitGateway(ctx, "ops")
+	var spokeCidrs []string
+	cfg.RequireObject("spokeVpcCidrs", &spokeCidrs)
+
+	tgwOut, err := tgw.NewTransitGateway(ctx)
 	if err != nil {
 		return err
 	}
 
 	err = tgw.NewVpcAttachment(ctx, "ops-tgw-attach", tgw.VpcAttachmentArgs{
-		Env:                      "ops",
 		TgwId:                    tgwOut.TgwId,
 		VpcId:                    vpcOut.VpcId,
-		PrivateSubnetIds:         vpcOut.PrivateSubnetIds,
+		TgwSubnetIds:             vpcOut.TgwSubnetIds,
 		PrivateRouteTableIds:     vpcOut.PrivateRouteTableIds,
-		DestinationCidrs:         []string{"10.1.0.0/16", "10.2.0.0/16"},
+		DestinationCidrs:         toInputs(spokeCidrs),
 		AssociationRouteTableId:  tgwOut.HubRouteTableId,
 		PropagationRouteTableIds: []pulumi.StringInput{tgwOut.SpokeRouteTableId},
 	})
@@ -85,6 +103,11 @@ func deployOps(ctx *pulumi.Context) error {
 		return err
 	}
 
+	resolver, err := vpc.ResolverIP(cfg.Require("vpcCidr"))
+	if err != nil {
+		return err
+	}
+
 	vpnOut, err := vpn.New(ctx, vpn.Args{
 		Env:              "ops",
 		VpcId:            vpcOut.VpcId,
@@ -92,8 +115,9 @@ func deployOps(ctx *pulumi.Context) error {
 		ServerCertArn:    certsOut.ServerCertArn,
 		ClientCaArn:      certsOut.ClientCaArn,
 		ClientCidr:       cfg.Require("vpnClientCidr"),
-		AuthorizedCidr:   "10.0.0.0/8",
-		SpokeVpcCidrs:    []string{"10.1.0.0/16", "10.2.0.0/16"},
+		AuthorizedCidrs:  append([]string{cfg.Require("vpcCidr")}, spokeCidrs...),
+		SpokeVpcCidrs:    spokeCidrs,
+		DnsServers:       []string{resolver},
 	})
 	if err != nil {
 		return err
@@ -114,6 +138,7 @@ func deployOps(ctx *pulumi.Context) error {
 	ctx.Export("tgwHubRouteTableId", tgwOut.HubRouteTableId)
 	ctx.Export("tgwSpokeRouteTableId", tgwOut.SpokeRouteTableId)
 	ctx.Export("vpnEndpointId", vpnOut.EndpointId)
+	ctx.Export("vpnClientConfig", pulumi.ToSecret(vpn.ClientConfig(vpnOut.DnsName, certsOut.CaCertPem, certsOut.ClientCertPem, certsOut.ClientKeyPem)))
 	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
 
 	return nil
@@ -123,18 +148,7 @@ func deploySpoke(ctx *pulumi.Context) error {
 	env := ctx.Stack()
 	cfg := config.New(ctx, "networking")
 
-	var azs, publicCidrs, privateCidrs []string
-	cfg.RequireObject("availabilityZones", &azs)
-	cfg.RequireObject("publicSubnetCidrs", &publicCidrs)
-	cfg.RequireObject("privateSubnetCidrs", &privateCidrs)
-
-	vpcOut, err := vpc.New(ctx, vpc.Args{
-		Env:                env,
-		CidrBlock:          cfg.Require("vpcCidr"),
-		AvailabilityZones:  azs,
-		PublicSubnetCidrs:  publicCidrs,
-		PrivateSubnetCidrs: privateCidrs,
-	})
+	vpcOut, err := newVpc(ctx, cfg, env)
 	if err != nil {
 		return err
 	}
@@ -147,6 +161,7 @@ func deploySpoke(ctx *pulumi.Context) error {
 	}
 
 	argocdRoleArn := opsRef.GetStringOutput(pulumi.String("argocdCapabilityRoleArn"))
+	opsCidr := opsRef.GetStringOutput(pulumi.String("vpcCidr"))
 
 	eksOut, err := eks.New(ctx, eks.Args{
 		Env:              env,
@@ -155,7 +170,7 @@ func deploySpoke(ctx *pulumi.Context) error {
 		InstanceType:     cfg.Require("eksInstanceType"),
 		NodeCount:        cfg.RequireInt("eksNodeCount"),
 		// The ops VPC: VPN clients arrive SNATed from it, and ops workloads reach spokes over the TGW.
-		ApiAllowedCidrs: []string{"10.0.0.0/16"},
+		ApiAllowedCidrs: pulumi.StringArray{opsCidr},
 		ArgoCdRoleArn:   argocdRoleArn,
 	})
 	if err != nil {
@@ -167,13 +182,12 @@ func deploySpoke(ctx *pulumi.Context) error {
 	spokeRtId := opsRef.GetStringOutput(pulumi.String("tgwSpokeRouteTableId"))
 
 	err = tgw.NewVpcAttachment(ctx, fmt.Sprintf("%s-tgw-attach", env), tgw.VpcAttachmentArgs{
-		Env:                  env,
 		TgwId:                tgwId,
 		VpcId:                vpcOut.VpcId,
-		PrivateSubnetIds:     vpcOut.PrivateSubnetIds,
+		TgwSubnetIds:         vpcOut.TgwSubnetIds,
 		PrivateRouteTableIds: vpcOut.PrivateRouteTableIds,
-		// Spokes route only to ops and the VPN client range; never to the other spoke.
-		DestinationCidrs:         []string{"10.0.0.0/16", "172.16.0.0/22"},
+		// Spokes route only to ops; VPN client traffic arrives SNAT'd to the VPN ENI inside ops, so the client CIDR needs no route.
+		DestinationCidrs:         []pulumi.StringInput{opsCidr},
 		AssociationRouteTableId:  spokeRtId,
 		PropagationRouteTableIds: []pulumi.StringInput{hubRtId},
 	})
@@ -190,6 +204,7 @@ func deploySpoke(ctx *pulumi.Context) error {
 	ctx.Export("clusterEndpoint", eksOut.ClusterEndpoint)
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
+	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
 
 	return nil
 }
