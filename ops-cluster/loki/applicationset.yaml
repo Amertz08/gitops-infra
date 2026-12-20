@@ -1,0 +1,88 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: ops-cluster-loki
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            gitops-infra/env: ops
+  template:
+    metadata:
+      name: ops-cluster-loki
+    spec:
+      project: default
+      source:
+        repoURL: ghcr.io/grafana-community/helm-charts
+        chart: loki
+        targetRevision: 22.6.0
+        helm:
+          releaseName: loki
+          valuesObject:
+            deploymentMode: Monolithic
+            serviceAccount:
+              name: loki
+            loki:
+              auth_enabled: false
+              commonConfig:
+                replication_factor: 1
+              schemaConfig:
+                configs:
+                  - from: "2026-12-01"
+                    store: tsdb
+                    object_store: s3
+                    schema: v13
+                    index:
+                      prefix: loki_index_
+                      period: 24h
+              storage:
+                type: s3
+                bucketNames:
+                  chunks: ops-cluster-loki-chunks-784589570753
+                  ruler: ops-cluster-loki-ruler-784589570753
+                s3:
+                  region: us-east-1
+              limits_config:
+                retention_period: 336h
+              compactor:
+                retention_enabled: true
+                delete_request_store: s3
+            singleBinary:
+              replicas: 1
+              persistence:
+                enabled: false
+              nodeSelector:
+                workload: infrastructure
+              resources:
+                requests: {cpu: 250m, memory: 512Mi}
+                limits: {memory: 2Gi}
+            backend: {replicas: 0}
+            read: {replicas: 0}
+            write: {replicas: 0}
+            gateway: {enabled: false}
+            chunksCache: {enabled: false}
+            resultsCache: {enabled: false}
+            lokiCanary: {enabled: false}
+            test: {enabled: false}
+      destination:
+        name: '{{.name}}'
+        namespace: monitoring
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m

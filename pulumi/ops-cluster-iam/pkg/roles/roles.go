@@ -26,6 +26,21 @@ type Outputs struct {
 
 	KarpenterControllerRoleArn pulumi.StringOutput
 	KarpenterNodeRoleArn       pulumi.StringOutput
+
+	EbsCsiDriverRoleArn pulumi.StringOutput
+}
+
+// PodIdentityTrustPolicy is the trust policy of every role assumed through EKS Pod Identity.
+func PodIdentityTrustPolicy() (string, error) {
+	b, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect":    "Allow",
+			"Principal": map[string]any{"Service": "pods.eks.amazonaws.com"},
+			"Action":    []string{"sts:AssumeRole", "sts:TagSession"},
+		}},
+	})
+	return string(b), err
 }
 
 // ssmReadPolicy grants read-only access to the SSM parameters under /<clusterName>/.
@@ -136,20 +151,13 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	// The EKS cluster is named "<Name>-cluster" (eks.New in pulumi/ops-cluster); the SSM read scope follows it.
 	clusterName := fmt.Sprintf("%s-cluster", name)
 
-	podIdentityDoc, err := json.Marshal(map[string]any{
-		"Version": "2012-10-17",
-		"Statement": []any{map[string]any{
-			"Effect":    "Allow",
-			"Principal": map[string]any{"Service": "pods.eks.amazonaws.com"},
-			"Action":    []string{"sts:AssumeRole", "sts:TagSession"},
-		}},
-	})
+	podIdentityDoc, err := PodIdentityTrustPolicy()
 	if err != nil {
 		return nil, err
 	}
 
 	esoRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-external-secrets-role", name), &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(string(podIdentityDoc)),
+		AssumeRolePolicy: pulumi.String(podIdentityDoc),
 		Tags:             tags.Name(fmt.Sprintf("%s-external-secrets-role", name)),
 	}, opts...)
 	if err != nil {
@@ -217,7 +225,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	}
 
 	karpenterControllerRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-karpenter-controller-role", name), &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(string(podIdentityDoc)),
+		AssumeRolePolicy: pulumi.String(podIdentityDoc),
 		Tags:             tags.Name(fmt.Sprintf("%s-karpenter-controller-role", name)),
 	}, opts...)
 	if err != nil {
@@ -238,6 +246,22 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		}
 	}
 
+	ebsCsiRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-ebs-csi-driver-role", name), &iam.RoleArgs{
+		AssumeRolePolicy: pulumi.String(podIdentityDoc),
+		Tags:             tags.Name(fmt.Sprintf("%s-ebs-csi-driver-role", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = iam.NewRolePolicyAttachment(ctx, fmt.Sprintf("%s-ebs-csi-driver-policy", name), &iam.RolePolicyAttachmentArgs{
+		Role:      ebsCsiRole.Name,
+		PolicyArn: pulumi.String("arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Outputs{
 		ClusterRoleArn:             clusterRole.Arn,
 		NodeRoleArn:                nodeRole.Arn,
@@ -245,5 +269,6 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		ExternalSecretsRoleArn:     esoRole.Arn,
 		KarpenterControllerRoleArn: karpenterControllerRole.Arn,
 		KarpenterNodeRoleArn:       karpenterNodeRole.Arn,
+		EbsCsiDriverRoleArn:        ebsCsiRole.Arn,
 	}, nil
 }

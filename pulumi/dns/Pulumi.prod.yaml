@@ -1,0 +1,8 @@
+config:
+  aws:region: us-east-1
+  aws:defaultTags:
+    tags:
+      Environment: prod
+      ManagedBy: Pulumi
+  dns:networkingStackRef: Amertz08/networking/prod
+  dns:opsNetworkingStackRef: Amertz08/networking/ops

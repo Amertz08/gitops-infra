@@ -68,6 +68,9 @@ func (m *recordingMocks) NewResource(args pulumi.MockResourceArgs) (string, reso
 	case queueType:
 		outs["arn"] = resource.NewStringProperty("arn:aws:sqs:us-east-1:111122223333:" + outs["name"].StringValue())
 		outs["url"] = resource.NewStringProperty("https://sqs.us-east-1.amazonaws.com/111122223333/" + outs["name"].StringValue())
+	case nlbType:
+		outs["dnsName"] = resource.NewStringProperty(args.Name + ".elb.example")
+		outs["zoneId"] = resource.NewStringProperty("ZNLB")
 	case tgType:
 		outs["arn"] = resource.NewStringProperty("arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/" + args.Name + "/0123456789abcdef")
 	case clusterType:
@@ -100,6 +103,7 @@ func stackConfig() map[string]string {
 		"ops-cluster:eksNodeCount":         "2",
 		"ops-cluster:networkingStackRef":   "org/networking/ops",
 		"ops-cluster:iamStackRef":          "org/ops-cluster-iam/ops",
+		"ops-cluster:dnsStackRef":          "org/dns/ops",
 		"ops-cluster:argocdIdcInstanceArn": "arn:aws:sso:::instance/ssoins-72232d93522832a8",
 		"ops-cluster:argocdIdcRegion":      "us-east-1",
 		"ops-cluster:argocdAdminGroupId":   "d4980448-70e1-70f7-be68-c0ba71b75f2f",
@@ -117,6 +121,14 @@ func networkingOutputs() resource.PropertyMap {
 	})
 }
 
+// dnsOutputs mirrors what the dns ops stack exports.
+func dnsOutputs() resource.PropertyMap {
+	return resource.NewPropertyMapFromMap(map[string]interface{}{
+		"internalZoneId":   "ZOPS",
+		"internalZoneName": "ops.internal",
+	})
+}
+
 // iamOutputs mirrors what the ops-cluster-iam stack exports.
 func iamOutputs() resource.PropertyMap {
 	return resource.NewPropertyMapFromMap(map[string]interface{}{
@@ -126,6 +138,8 @@ func iamOutputs() resource.PropertyMap {
 		"externalSecretsRoleArn":     "arn:aws:iam::111122223333:role/ops-external-secrets-role",
 		"karpenterControllerRoleArn": karpenterControllerRoleArn,
 		"karpenterNodeRoleArn":       karpenterNodeRoleArn,
+		"lokiRoleArn":                "arn:aws:iam::111122223333:role/ops-loki-role",
+		"ebsCsiDriverRoleArn":        "arn:aws:iam::111122223333:role/ops-ebs-csi-driver-role",
 	})
 }
 
@@ -147,6 +161,7 @@ func runStack(t *testing.T) []pulumi.MockResourceArgs {
 	m := &recordingMocks{stackOutputs: map[string]resource.PropertyMap{
 		"networking-stack": networkingOutputs(),
 		"iam-stack":        iamOutputs(),
+		"dns-stack":        dnsOutputs(),
 	}}
 	if err := pulumi.RunErr(program, pulumi.WithMocks("ops-cluster", "ops", m)); err != nil {
 		t.Fatalf("ops stack: %v", err)
@@ -224,15 +239,15 @@ func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 	}
 
 	addons := ofType(rs, addonType)
-	if len(addons) != 2 {
-		t.Fatalf("want 2 addons, got %d", len(addons))
+	if len(addons) != 3 {
+		t.Fatalf("want 3 addons, got %d", len(addons))
 	}
 	addonNames := map[string]bool{}
 	for _, a := range addons {
 		addonNames[input(a, "addonName").StringValue()] = true
 	}
-	if !sameSet(addonNames, "eks-pod-identity-agent", "cert-manager") {
-		t.Errorf("addon names = %v, want eks-pod-identity-agent and cert-manager", addonNames)
+	if !sameSet(addonNames, "eks-pod-identity-agent", "cert-manager", "aws-ebs-csi-driver") {
+		t.Errorf("addon names = %v, want eks-pod-identity-agent, cert-manager and aws-ebs-csi-driver", addonNames)
 	}
 
 	rules := withPrefix(ofType(rs, sgIngressType), "ops-api-ingress-")
@@ -489,8 +504,8 @@ func TestOpsArgoCdCapability(t *testing.T) {
 
 func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 	rs := runStack(t)
-	if n := len(ofType(rs, podIdentityType)); n != 2 {
-		t.Fatalf("want 2 pod identity associations (external-secrets, karpenter), got %d", n)
+	if n := len(ofType(rs, podIdentityType)); n != 3 {
+		t.Fatalf("want 3 pod identity associations (external-secrets, karpenter, loki), got %d", n)
 	}
 	pias := withPrefix(ofType(rs, podIdentityType), "ops-external-secrets-pod-identity")
 	if len(pias) != 1 {
@@ -506,6 +521,89 @@ func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 		if got := input(pias[0], key).StringValue(); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestOpsLokiPodIdentity(t *testing.T) {
+	rs := runStack(t)
+	pias := withPrefix(ofType(rs, podIdentityType), "ops-loki-pod-identity")
+	if len(pias) != 1 {
+		t.Fatalf("want 1 loki pod identity association, got %d", len(pias))
+	}
+	checks := map[string]string{
+		"namespace":      "monitoring",
+		"serviceAccount": "loki",
+		"roleArn":        "arn:aws:iam::111122223333:role/ops-loki-role",
+		"clusterName":    "ops-cluster",
+	}
+	for key, want := range checks {
+		if got := input(pias[0], key).StringValue(); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestOpsEbsCsiDriverAddon(t *testing.T) {
+	rs := runStack(t)
+	addons := withPrefix(ofType(rs, addonType), "ops-ebs-csi-driver")
+	if len(addons) != 1 {
+		t.Fatalf("want 1 ebs-csi-driver addon, got %d", len(addons))
+	}
+	if got := input(addons[0], "addonName").StringValue(); got != "aws-ebs-csi-driver" {
+		t.Errorf("addonName = %q, want aws-ebs-csi-driver", got)
+	}
+	if !input(addons[0], "addonVersion").IsNull() {
+		t.Errorf("addonVersion is set, want unset (default for cluster version)")
+	}
+	raw := input(addons[0], "configurationValues").StringValue()
+	var got map[string]any
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Errorf("configurationValues %q: %v", raw, err)
+	} else {
+		want := map[string]any{"controller": map[string]any{"nodeSelector": map[string]any{"workload": "infrastructure"}}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("configurationValues = %s, want controller nodeSelector pinned to infrastructure", raw)
+		}
+	}
+	assocs := input(addons[0], "podIdentityAssociations")
+	if !assocs.IsArray() || len(assocs.ArrayValue()) != 1 {
+		t.Fatalf("podIdentityAssociations = %v, want exactly one entry", assocs)
+	}
+	a := objectOf(t, assocs.ArrayValue()[0])
+	if got := a["serviceAccount"].StringValue(); got != "ebs-csi-controller-sa" {
+		t.Errorf("serviceAccount = %q, want ebs-csi-controller-sa", got)
+	}
+	if got := a["roleArn"].StringValue(); got != "arn:aws:iam::111122223333:role/ops-ebs-csi-driver-role" {
+		t.Errorf("roleArn = %q", got)
+	}
+}
+
+func TestOpsInternalWildcardRecord(t *testing.T) {
+	rs := runStack(t)
+	if n := len(ofType(rs, "aws:route53/zone:Zone")); n != 0 {
+		t.Errorf("ops-cluster stack creates %d zones, want 0 (owned by the dns project)", n)
+	}
+	recs := ofType(rs, "aws:route53/record:Record")
+	if len(recs) != 1 {
+		t.Fatalf("want 1 route53 record, got %d", len(recs))
+	}
+	checks := map[string]string{"name": "*.ops.internal", "type": "A", "zoneId": "ZOPS"}
+	for key, want := range checks {
+		if got := input(recs[0], key).StringValue(); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	aliases := input(recs[0], "aliases")
+	if !aliases.IsArray() || len(aliases.ArrayValue()) != 1 {
+		t.Fatalf("aliases = %v, want exactly one", aliases)
+	}
+	alias := objectOf(t, aliases.ArrayValue()[0])
+	if got := alias["zoneId"].StringValue(); got != "ZNLB" {
+		t.Errorf("alias zoneId = %q, want ZNLB", got)
+	}
+	name := alias["name"].StringValue()
+	if !strings.HasSuffix(name, ".elb.example") || !strings.Contains(name, "-int-") {
+		t.Errorf("alias name = %q, want the internal NLB", name)
 	}
 }
 
@@ -692,15 +790,15 @@ func TestClusterUsesExternalIamRoles(t *testing.T) {
 	}
 }
 
-func TestOpsStackReferencesOnlyNetworkingAndIam(t *testing.T) {
+func TestOpsStackReferences(t *testing.T) {
 	rs := runStack(t)
 
 	var refs []string
 	for _, r := range ofType(rs, stackRefType) {
 		refs = append(refs, r.Name)
 	}
-	if !sameSet(map[string]bool{"networking-stack": true, "iam-stack": true}, refs...) || len(refs) != 2 {
-		t.Errorf("stack references = %v, want exactly networking-stack and iam-stack", refs)
+	if !sameSet(map[string]bool{"networking-stack": true, "iam-stack": true, "dns-stack": true}, refs...) || len(refs) != 3 {
+		t.Errorf("stack references = %v, want exactly networking-stack, iam-stack and dns-stack", refs)
 	}
 }
 

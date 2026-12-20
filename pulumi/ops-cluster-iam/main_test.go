@@ -30,6 +30,9 @@ func (m *recordingMocks) NewResource(args pulumi.MockResourceArgs) (string, reso
 }
 
 func (m *recordingMocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	if args.Token == "aws:index/getCallerIdentity:getCallerIdentity" {
+		return resource.PropertyMap{"accountId": resource.NewStringProperty("111122223333")}, nil
+	}
 	return args.Args, nil
 }
 
@@ -82,6 +85,9 @@ func TestOpsClusterRoles(t *testing.T) {
 
 		"ops-karpenter-controller-role": "pods.eks.amazonaws.com",
 		"ops-karpenter-node-role":       "ec2.amazonaws.com",
+
+		"ops-ebs-csi-driver-role": "pods.eks.amazonaws.com",
+		"ops-loki-role":           "pods.eks.amazonaws.com",
 	}
 	roles := ofType(rs, roleType)
 	if len(roles) != len(wantPrincipals) {
@@ -105,6 +111,7 @@ func TestOpsClusterRoles(t *testing.T) {
 	sort.Strings(policies)
 	want := []string{
 		"ops-cluster-policy=arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+		"ops-ebs-csi-driver-policy=arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy",
 		"ops-karpenter-node-policy-0=arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
 		"ops-karpenter-node-policy-1=arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
 		"ops-karpenter-node-policy-2=arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
@@ -183,6 +190,79 @@ func TestOpsExternalSecretsPolicies(t *testing.T) {
 		}
 		if got := r.Inputs[resource.PropertyKey("role")].StringValue(); got != "ops-external-secrets-role_id" {
 			t.Errorf("%s role = %q, want ops-external-secrets-role_id", c.name, got)
+		}
+	}
+}
+
+func TestOpsLokiStorage(t *testing.T) {
+	rs := runOps(t)
+
+	buckets := ofType(rs, "aws:s3/bucket:Bucket")
+	if len(buckets) != 2 {
+		t.Fatalf("want 2 buckets, got %d", len(buckets))
+	}
+	var names []string
+	for _, b := range buckets {
+		names = append(names, b.Inputs[resource.PropertyKey("bucket")].StringValue())
+		if _, set := b.Inputs[resource.PropertyKey("forceDestroy")]; set {
+			t.Errorf("%s sets forceDestroy; a non-empty log bucket must never be deleted", b.Name)
+		}
+	}
+	sort.Strings(names)
+	wantNames := []string{"ops-cluster-loki-chunks-111122223333", "ops-cluster-loki-ruler-111122223333"}
+	if strings.Join(names, ",") != strings.Join(wantNames, ",") {
+		t.Errorf("bucket names = %v, want %v", names, wantNames)
+	}
+
+	blocks := ofType(rs, "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock")
+	if len(blocks) != 2 {
+		t.Fatalf("want 2 public access blocks, got %d", len(blocks))
+	}
+	for _, b := range blocks {
+		for _, k := range []string{"blockPublicAcls", "blockPublicPolicy", "ignorePublicAcls", "restrictPublicBuckets"} {
+			if v := b.Inputs[resource.PropertyKey(k)]; !v.IsBool() || !v.BoolValue() {
+				t.Errorf("%s %s = %v, want true", b.Name, k, v)
+			}
+		}
+	}
+
+	var policy *pulumi.MockResourceArgs
+	for _, r := range ofType(rs, rolePolicyType) {
+		if r.Name == "ops-loki-s3" {
+			r := r
+			policy = &r
+		}
+	}
+	if policy == nil {
+		t.Fatal("missing role policy ops-loki-s3")
+	}
+	if got := policy.Inputs[resource.PropertyKey("role")].StringValue(); got != "ops-loki-role_id" {
+		t.Errorf("ops-loki-s3 role = %q, want ops-loki-role_id", got)
+	}
+	var doc struct {
+		Statement []struct {
+			Effect   string   `json:"Effect"`
+			Action   []string `json:"Action"`
+			Resource []string `json:"Resource"`
+		} `json:"Statement"`
+	}
+	if err := json.Unmarshal([]byte(policy.Inputs[resource.PropertyKey("policy")].StringValue()), &doc); err != nil {
+		t.Fatalf("bad policy: %v", err)
+	}
+	chunks, ruler := "arn:aws:s3:::"+wantNames[0], "arn:aws:s3:::"+wantNames[1]
+	want := []struct {
+		actions, resources string
+	}{
+		{"s3:ListBucket", chunks + "," + ruler},
+		{"s3:GetObject,s3:PutObject,s3:DeleteObject", chunks + "/*," + ruler + "/*"},
+	}
+	if len(doc.Statement) != len(want) {
+		t.Fatalf("want %d statements, got %d", len(want), len(doc.Statement))
+	}
+	for i, w := range want {
+		s := doc.Statement[i]
+		if s.Effect != "Allow" || strings.Join(s.Action, ",") != w.actions || strings.Join(s.Resource, ",") != w.resources {
+			t.Errorf("statement %d = %+v, want actions %s resources %s", i, s, w.actions, w.resources)
 		}
 	}
 }

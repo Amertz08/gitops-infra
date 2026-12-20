@@ -1,0 +1,107 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: ops-cluster-kube-prometheus-stack
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            gitops-infra/env: ops
+  template:
+    metadata:
+      name: ops-cluster-kube-prometheus-stack
+    spec:
+      project: default
+      sources:
+        - repoURL: ghcr.io/prometheus-community/charts
+          chart: kube-prometheus-stack
+          targetRevision: 96.9.1
+          helm:
+            releaseName: kube-prometheus-stack
+            valuesObject:
+              alertmanager: {enabled: false}
+              kubeControllerManager: {enabled: false} # EKS control plane is not scrapeable
+              kubeScheduler: {enabled: false}
+              kubeEtcd: {enabled: false}
+              kubeProxy: {enabled: false} # kube-proxy metrics bind 127.0.0.1
+              prometheusOperator:
+                nodeSelector: {workload: infrastructure}
+                admissionWebhooks: {enabled: false} # avoids hook Jobs and caBundle drift under Argo
+                tls: {enabled: false} # operator TLS uses the admission webhook cert
+              prometheus:
+                prometheusSpec:
+                  nodeSelector: {workload: infrastructure}
+                  retention: 14d
+                  retentionSize: 18GB
+                  serviceMonitorSelectorNilUsesHelmValues: false
+                  podMonitorSelectorNilUsesHelmValues: false
+                  ruleSelectorNilUsesHelmValues: false
+                  probeSelectorNilUsesHelmValues: false
+                  resources:
+                    requests: {cpu: 250m, memory: 1Gi}
+                    limits: {memory: 3Gi}
+                  storageSpec:
+                    volumeClaimTemplate:
+                      spec:
+                        storageClassName: gp3
+                        accessModes: ["ReadWriteOnce"]
+                        resources:
+                          requests:
+                            storage: 20Gi
+              kube-state-metrics:
+                nodeSelector: {workload: infrastructure}
+              prometheus-node-exporter:
+                tolerations:
+                  - key: workload
+                    operator: Exists
+                    effect: NoSchedule
+              grafana:
+                nodeSelector: {workload: infrastructure}
+                admin:
+                  existingSecret: grafana-admin
+                  userKey: admin-user
+                  passwordKey: admin-password
+                grafana.ini:
+                  server:
+                    root_url: https://grafana.ops.internal
+                additionalDataSources:
+                  - name: Loki
+                    uid: loki
+                    type: loki
+                    access: proxy
+                    url: http://loki.monitoring.svc.cluster.local:3100
+                testFramework: {enabled: false} # helm test Pod is not an Argo hook
+                deploymentStrategy: {type: Recreate} # RWO PVC cannot attach to two pods during a rolling update
+                persistence:
+                  enabled: true
+                  type: pvc
+                  storageClassName: gp3
+                  size: 5Gi
+                resources:
+                  requests: {cpu: 100m, memory: 256Mi}
+                  limits: {memory: 1Gi}
+        - repoURL: https://github.com/Amertz08/gitops-infra.git
+          targetRevision: main
+          path: ops-cluster/kube-prometheus-stack/grafana
+      destination:
+        name: '{{.name}}'
+        namespace: monitoring
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m

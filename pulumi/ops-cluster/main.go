@@ -47,6 +47,8 @@ type clusterIam struct {
 	ref                         *pulumi.StackReference
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
 	externalSecretsRoleArn      pulumi.StringOutput
+	lokiRoleArn                 pulumi.StringOutput
+	ebsCsiDriverRoleArn         pulumi.StringOutput
 
 	karpenterControllerRoleArn, karpenterNodeRoleArn pulumi.StringOutput
 }
@@ -63,9 +65,29 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 		clusterRoleArn:         stringOutput(ref, "clusterRoleArn"),
 		nodeRoleArn:            stringOutput(ref, "nodeRoleArn"),
 		externalSecretsRoleArn: stringOutput(ref, "externalSecretsRoleArn"),
+		lokiRoleArn:            stringOutput(ref, "lokiRoleArn"),
+		ebsCsiDriverRoleArn:    stringOutput(ref, "ebsCsiDriverRoleArn"),
 
 		karpenterControllerRoleArn: stringOutput(ref, "karpenterControllerRoleArn"),
 		karpenterNodeRoleArn:       stringOutput(ref, "karpenterNodeRoleArn"),
+	}, nil
+}
+
+// internalDns is what the ops cluster stack reads from the dns stack that owns the ops.internal private zone.
+type internalDns struct {
+	zoneId, zoneName pulumi.StringOutput
+}
+
+func readDns(ctx *pulumi.Context, cfg *config.Config) (*internalDns, error) {
+	ref, err := pulumi.NewStackReference(ctx, "dns-stack", &pulumi.StackReferenceArgs{
+		Name: pulumi.String(cfg.Require("dnsStackRef")),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &internalDns{
+		zoneId:   stringOutput(ref, "internalZoneId"),
+		zoneName: stringOutput(ref, "internalZoneName"),
 	}, nil
 }
 
@@ -117,6 +139,10 @@ func deployOps(ctx *pulumi.Context) error {
 	if err != nil {
 		return err
 	}
+	dns, err := readDns(ctx, cfg)
+	if err != nil {
+		return err
+	}
 
 	// Read synchronously: the internal NLB creates one SG rule per CIDR.
 	d, err := net.ref.GetOutputDetails("spokeVpcCidrs")
@@ -138,6 +164,8 @@ func deployOps(ctx *pulumi.Context) error {
 		ClusterRoleArn:         iam.clusterRoleArn,
 		NodeRoleArn:            iam.nodeRoleArn,
 		ExternalSecretsRoleArn: iam.externalSecretsRoleArn,
+		LokiRoleArn:            iam.lokiRoleArn,
+		EbsCsiDriverRoleArn:    iam.ebsCsiDriverRoleArn,
 		ArgoCd: eks.ArgoCdArgs{
 			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),
 			IdcRegion:      cfg.Require("argocdIdcRegion"),
@@ -172,6 +200,8 @@ func deployOps(ctx *pulumi.Context) error {
 		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
 		NodeAsgName:            eksOut.NodeGroupAsgName,
 		InternalAllowedCidrs:   internal,
+		InternalZoneId:         dns.zoneId,
+		InternalZoneName:       dns.zoneName,
 	})
 	if err != nil {
 		return err
