@@ -5,6 +5,7 @@ import (
 
 	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/certs"
 	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/eks"
+	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/ingress"
 	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/tgw"
 	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/vpc"
 	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/vpn"
@@ -61,7 +62,8 @@ func deployOps(ctx *pulumi.Context) error {
 	}
 
 	eksOut, err := eks.New(ctx, eks.Args{
-		Env:              "ops",
+		Name:             "ops",
+		Role:             eks.RoleOps,
 		VpcId:            vpcOut.VpcId,
 		PrivateSubnetIds: vpcOut.PrivateSubnetIds,
 		InstanceType:     cfg.Require("eksInstanceType"),
@@ -79,6 +81,20 @@ func deployOps(ctx *pulumi.Context) error {
 
 	var spokeCidrs []string
 	cfg.RequireObject("spokeVpcCidrs", &spokeCidrs)
+
+	// Internal NLB: the ops VPC and both spokes; VPN clients arrive SNATed from the ops VPC.
+	ingressOut, err := ingress.New(ctx, ingress.Args{
+		Name:                   "ops",
+		VpcId:                  vpcOut.VpcId,
+		PublicSubnetIds:        vpcOut.PublicSubnetIds,
+		PrivateSubnetIds:       vpcOut.PrivateSubnetIds,
+		ClusterName:            eksOut.ClusterName,
+		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
+		InternalAllowedCidrs:   pulumi.StringArray(toInputs(append([]string{cfg.Require("vpcCidr")}, spokeCidrs...))),
+	})
+	if err != nil {
+		return err
+	}
 
 	tgwOut, err := tgw.NewTransitGateway(ctx)
 	if err != nil {
@@ -134,6 +150,7 @@ func deployOps(ctx *pulumi.Context) error {
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
 	ctx.Export("argocdCapabilityRoleArn", eksOut.ArgoCdRoleArn)
 	ctx.Export("argocdServerUrl", eksOut.ArgoCdServerUrl)
+	exportIngress(ctx, ingressOut)
 	ctx.Export("transitGatewayId", tgwOut.TgwId)
 	ctx.Export("tgwHubRouteTableId", tgwOut.HubRouteTableId)
 	ctx.Export("tgwSpokeRouteTableId", tgwOut.SpokeRouteTableId)
@@ -146,6 +163,7 @@ func deployOps(ctx *pulumi.Context) error {
 
 func deploySpoke(ctx *pulumi.Context) error {
 	env := ctx.Stack()
+	clusterName := env + "-apps"
 	cfg := config.New(ctx, "networking")
 
 	vpcOut, err := newVpc(ctx, cfg, env)
@@ -164,7 +182,8 @@ func deploySpoke(ctx *pulumi.Context) error {
 	opsCidr := opsRef.GetStringOutput(pulumi.String("vpcCidr"))
 
 	eksOut, err := eks.New(ctx, eks.Args{
-		Env:              env,
+		Name:             clusterName,
+		Role:             eks.RoleApps,
 		VpcId:            vpcOut.VpcId,
 		PrivateSubnetIds: vpcOut.PrivateSubnetIds,
 		InstanceType:     cfg.Require("eksInstanceType"),
@@ -172,6 +191,20 @@ func deploySpoke(ctx *pulumi.Context) error {
 		// The ops VPC: VPN clients arrive SNATed from it, and ops workloads reach spokes over the TGW.
 		ApiAllowedCidrs: pulumi.StringArray{opsCidr},
 		ArgoCdRoleArn:   argocdRoleArn,
+	})
+	if err != nil {
+		return err
+	}
+
+	// Internal NLB: the spoke's own VPC plus ops (CI/CD and VPN users); the other spoke stays isolated.
+	ingressOut, err := ingress.New(ctx, ingress.Args{
+		Name:                   clusterName,
+		VpcId:                  vpcOut.VpcId,
+		PublicSubnetIds:        vpcOut.PublicSubnetIds,
+		PrivateSubnetIds:       vpcOut.PrivateSubnetIds,
+		ClusterName:            eksOut.ClusterName,
+		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
+		InternalAllowedCidrs:   pulumi.StringArray{pulumi.String(cfg.Require("vpcCidr")), opsCidr},
 	})
 	if err != nil {
 		return err
@@ -204,7 +237,18 @@ func deploySpoke(ctx *pulumi.Context) error {
 	ctx.Export("clusterEndpoint", eksOut.ClusterEndpoint)
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
+	exportIngress(ctx, ingressOut)
 	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
 
 	return nil
+}
+
+func exportIngress(ctx *pulumi.Context, out *ingress.Outputs) {
+	ctx.Export("publicNlbDnsName", out.PublicNlbDnsName)
+	ctx.Export("internalNlbDnsName", out.InternalNlbDnsName)
+	ctx.Export("publicHttpTargetGroupArn", out.PublicHttpTargetGroupArn)
+	ctx.Export("publicHttpsTargetGroupArn", out.PublicHttpsTargetGroupArn)
+	ctx.Export("internalHttpTargetGroupArn", out.InternalHttpTargetGroupArn)
+	ctx.Export("internalHttpsTargetGroupArn", out.InternalHttpsTargetGroupArn)
+	ctx.Export("lbControllerRoleArn", out.LbControllerRoleArn)
 }

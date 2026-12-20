@@ -107,16 +107,18 @@ pulumi stack select prod && pulumi up
 
 | Stack | VPC CIDR | EKS cluster | Notes |
 |-------|----------|-------------|-------|
-| ops | 10.0.0.0/16 | mgmt (hosts Argo CD capability) | owns TGW + Client VPN |
-| qa | 10.1.0.0/16 | qa | attaches to TGW |
-| prod | 10.2.0.0/16 | prod | attaches to TGW |
+| ops | 10.0.0.0/16 | `ops` (ops role: Argo CD, observability, CI/CD) | owns TGW + Client VPN |
+| qa | 10.1.0.0/16 | `qa-apps` (apps role: team workloads) | attaches to TGW |
+| prod | 10.2.0.0/16 | `prod-apps` (apps role: team workloads) | attaches to TGW |
 
-Retrieve the mgmt cluster kubeconfig after the ops stack deploys:
+Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy); target group ARNs are stack outputs for TargetGroupBinding.
+
+Retrieve the ops cluster kubeconfig after the ops stack deploys:
 
 ```bash
 pulumi stack select ops
-pulumi stack output kubeconfig --show-secrets > ~/.kube/mgmt-config
-export KUBECONFIG=~/.kube/mgmt-config
+pulumi stack output kubeconfig --show-secrets > ~/.kube/ops-config
+export KUBECONFIG=~/.kube/ops-config
 ```
 
 Connect the Client VPN with the generated client config (CA, client cert and key for the operator; treat as a secret):
@@ -134,11 +136,11 @@ Argo CD is the AWS-managed EKS capability on the ops cluster, signed in through 
 
 ```bash
 # 1. Point kubectl at the ops cluster
-pulumi stack output kubeconfig --show-secrets --stack ops > ~/.kube/mgmt-config
-export KUBECONFIG=~/.kube/mgmt-config
+pulumi stack output kubeconfig --show-secrets --stack ops > ~/.kube/ops-config
+export KUBECONFIG=~/.kube/ops-config
 
 # 2. Register the clusters (ops is local, qa and prod are remote)
-for c in ops:in-cluster qa:qa-cluster prod:prod-cluster; do
+for c in ops:in-cluster qa:qa-apps prod:prod-apps; do
   stack=${c%%:*}; name=${c#*:}
   kubectl -n argocd create secret generic "$name" \
     --from-literal=name="$name" \
