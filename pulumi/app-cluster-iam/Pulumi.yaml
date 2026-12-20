@@ -1,0 +1,3 @@
+name: app-cluster-iam
+runtime: go
+description: AWS IAM roles for the app EKS clusters — survive cluster destroy/recreate

@@ -5,6 +5,7 @@ config:
       Environment: ops
       ManagedBy: Pulumi
   clusters:networkingStackRef: Amertz08/networking/ops
+  clusters:iamStackRef: Amertz08/ops-cluster-iam/ops
   clusters:eksInstanceType: t3.large
   clusters:eksNodeCount: 2
   clusters:argocdIdcInstanceArn: arn:aws:sso:::instance/ssoins-72232d93522832a8
