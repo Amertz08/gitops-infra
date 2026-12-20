@@ -8,6 +8,15 @@ Never commit directly to `main`. To change anything:
 2. `git checkout -b <branch>` and make the changes there.
 3. Push the branch and open a PR against `main`.
 
+## Plans
+
+When writing or executing a plan, delegate work to sub agents as much as possible:
+
+1. Split the plan into independent slices, each with its own owned files and scoped check. Give every slice to a subagent in one batch.
+2. The parent agent keeps only git, integration, cross-slice contracts and final verification.
+3. Sequence only true dependencies. Shared prerequisites are done first, inline.
+4. Each subagent gets the plan path, its step numbers, its files and its check, and never runs git.
+
 ## Pull requests
 
 When asked to merge a PR, merge it, then delete its branch in both places:
