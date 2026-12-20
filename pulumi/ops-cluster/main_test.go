@@ -119,10 +119,10 @@ func networkingOutputs() resource.PropertyMap {
 // iamOutputs mirrors what the ops-cluster-iam stack exports.
 func iamOutputs() resource.PropertyMap {
 	return resource.NewPropertyMapFromMap(map[string]interface{}{
-		"clusterRoleArn":          "arn:aws:iam::111122223333:role/ops-cluster-role",
-		"nodeRoleArn":             "arn:aws:iam::111122223333:role/ops-node-role",
-		"argocdCapabilityRoleArn": opsCapabilityRoleArn,
-		"externalSecretsRoleArn":  "arn:aws:iam::111122223333:role/ops-external-secrets-role",
+		"clusterRoleArn":             "arn:aws:iam::111122223333:role/ops-cluster-role",
+		"nodeRoleArn":                "arn:aws:iam::111122223333:role/ops-node-role",
+		"argocdCapabilityRoleArn":    opsCapabilityRoleArn,
+		"externalSecretsRoleArn":     "arn:aws:iam::111122223333:role/ops-external-secrets-role",
 		"karpenterControllerRoleArn": karpenterControllerRoleArn,
 		"karpenterNodeRoleArn":       karpenterNodeRoleArn,
 	})
