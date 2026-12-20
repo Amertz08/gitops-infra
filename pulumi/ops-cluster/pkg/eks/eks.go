@@ -1,6 +1,7 @@
 package eks
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/tags"
@@ -152,10 +153,22 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
-	// cert-manager community add-on (controller, cainjector and webhook need nodes).
+	// Pin cert-manager's Deployments to the managed node group (keys per the add-on's configuration schema; startupapicheck is not configurable).
+	infraNodes := map[string]string{"workload": "infrastructure"}
+	certManagerConfig, err := json.Marshal(map[string]any{
+		"nodeSelector": infraNodes,
+		"cainjector":   map[string]any{"nodeSelector": infraNodes},
+		"webhook":      map[string]any{"nodeSelector": infraNodes},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// cert-manager community add-on (controller, cainjector and webhook need nodes; pinned to the infrastructure node group).
 	_, err = awseks.NewAddon(ctx, fmt.Sprintf("%s-cert-manager", name), &awseks.AddonArgs{
 		ClusterName:              cluster.Name,
 		AddonName:                pulumi.String("cert-manager"),
+		ConfigurationValues:      pulumi.String(string(certManagerConfig)),
 		ResolveConflictsOnCreate: pulumi.String("OVERWRITE"),
 		ResolveConflictsOnUpdate: pulumi.String("OVERWRITE"),
 		Tags:                     tags.Name(fmt.Sprintf("%s-cert-manager", name)),
