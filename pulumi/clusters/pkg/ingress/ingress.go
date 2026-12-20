@@ -1,6 +1,7 @@
 // Package ingress creates the per-cluster internet-facing and internal NLBs that
-// pass TCP 80/443 through to Envoy, plus the IAM the AWS Load Balancer Controller
-// needs to bind Envoy pods to the target groups (TargetGroupBinding).
+// pass TCP 80/443 through to Envoy, plus the policy that lets the AWS Load Balancer
+// Controller bind Envoy pods to the target groups (TargetGroupBinding). The controller
+// role itself lives in the cluster IAM projects, so it survives cluster destroy.
 package ingress
 
 import (
@@ -32,6 +33,9 @@ type Args struct {
 	ClusterSecurityGroupId pulumi.StringInput
 	// InternalAllowedCidrs may reach the internal NLB on 80/443.
 	InternalAllowedCidrs pulumi.StringArray
+	// LbControllerRoleArn and LbControllerRoleName identify the controller role owned by the cluster IAM projects.
+	LbControllerRoleArn  pulumi.StringInput
+	LbControllerRoleName pulumi.StringInput
 }
 
 type Outputs struct {
@@ -41,7 +45,6 @@ type Outputs struct {
 	PublicHttpsTargetGroupArn   pulumi.StringOutput
 	InternalHttpTargetGroupArn  pulumi.StringOutput
 	InternalHttpsTargetGroupArn pulumi.StringOutput
-	LbControllerRoleArn         pulumi.StringOutput
 }
 
 type nlb struct {
@@ -61,29 +64,10 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	}
 
 	n := args.Name
-	assume, err := json.Marshal(map[string]any{
-		"Version": "2012-10-17",
-		"Statement": []any{map[string]any{
-			"Effect":    "Allow",
-			"Principal": map[string]any{"Service": "pods.eks.amazonaws.com"},
-			"Action":    []string{"sts:AssumeRole", "sts:TagSession"},
-		}},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	role, err := iam.NewRole(ctx, fmt.Sprintf("%s-lbc-role", n), &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(string(assume)),
-		Tags:             tags.Name(fmt.Sprintf("%s-lbc-role", n)),
-	}, opts...)
-	if err != nil {
-		return nil, err
-	}
 
 	// Pulumi owns the NLBs, so the controller only describes and (de)registers targets.
 	_, err = iam.NewRolePolicy(ctx, fmt.Sprintf("%s-lbc-policy", n), &iam.RolePolicyArgs{
-		Role: role.Name,
+		Role: args.LbControllerRoleName,
 		Policy: pulumi.All(pub.httpTargetGroup, pub.httpsTargetGroup, internal.httpTargetGroup, internal.httpsTargetGroup).
 			ApplyT(func(arns []any) (string, error) {
 				tgs := make([]string, len(arns))
@@ -134,7 +118,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		ClusterName:    args.ClusterName,
 		Namespace:      pulumi.String("kube-system"),
 		ServiceAccount: pulumi.String("aws-load-balancer-controller"),
-		RoleArn:        role.Arn,
+		RoleArn:        args.LbControllerRoleArn,
 		Tags:           tags.Name(fmt.Sprintf("%s-lbc-pod-identity", n)),
 	}, opts...)
 	if err != nil {
@@ -148,7 +132,6 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		PublicHttpsTargetGroupArn:   pub.httpsTargetGroup,
 		InternalHttpTargetGroupArn:  internal.httpTargetGroup,
 		InternalHttpsTargetGroupArn: internal.httpsTargetGroup,
-		LbControllerRoleArn:         role.Arn,
 	}, nil
 }
 

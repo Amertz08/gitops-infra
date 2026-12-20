@@ -1,0 +1,3 @@
+name: ops-cluster-iam
+runtime: go
+description: AWS IAM roles for the ops EKS cluster — survive cluster destroy/recreate

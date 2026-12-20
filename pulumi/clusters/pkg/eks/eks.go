@@ -1,7 +1,6 @@
 package eks
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/adammertz/gitops-infra/pulumi/clusters/pkg/tags"
@@ -17,6 +16,8 @@ type ArgoCdArgs struct {
 	IdcRegion      string
 	// AdminGroupId is the Identity Center group mapped to the Argo CD ADMIN role.
 	AdminGroupId string
+	// RoleArn is the capability role, owned by the ops-cluster-iam project.
+	RoleArn pulumi.StringInput
 }
 
 // ClusterRole is the use case a cluster serves.
@@ -43,6 +44,9 @@ type Args struct {
 	ArgoCd *ArgoCdArgs
 	// ArgoCdRoleArn, when non-nil, grants that remote Argo CD capability role cluster-admin on this cluster (apps role only).
 	ArgoCdRoleArn pulumi.StringInput
+	// ClusterRoleArn and NodeRoleArn are owned by the ops-/app-cluster-iam projects so they survive cluster destroy.
+	ClusterRoleArn pulumi.StringInput
+	NodeRoleArn    pulumi.StringInput
 }
 
 type Outputs struct {
@@ -53,8 +57,7 @@ type Outputs struct {
 	OidcProviderArn             pulumi.StringOutput
 	// ClusterSecurityGroupId is the EKS-managed security group on the control plane ENIs, nodes and pods.
 	ClusterSecurityGroupId pulumi.StringOutput
-	// ArgoCdRoleArn and ArgoCdServerUrl are set only when Args.ArgoCd is non-nil.
-	ArgoCdRoleArn   pulumi.StringOutput
+	// ArgoCdServerUrl is set only when Args.ArgoCd is non-nil.
 	ArgoCdServerUrl pulumi.StringOutput
 	// Kubeconfig uses aws eks get-token for authentication (no static credentials).
 	Kubeconfig pulumi.StringOutput
@@ -65,41 +68,10 @@ const clusterAdminPolicyArn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSC
 func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Outputs, error) {
 	name := args.Name
 
-	// Cluster IAM role
-	clusterRoleDoc, err := json.Marshal(map[string]interface{}{
-		"Version": "2012-10-17",
-		"Statement": []map[string]interface{}{
-			{
-				"Effect":    "Allow",
-				"Principal": map[string]string{"Service": "eks.amazonaws.com"},
-				"Action":    "sts:AssumeRole",
-			},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	clusterRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-cluster-role", name), &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(string(clusterRoleDoc)),
-		Tags:             tags.Name(fmt.Sprintf("%s-cluster-role", name)),
-	}, opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = iam.NewRolePolicyAttachment(ctx, fmt.Sprintf("%s-cluster-policy", name), &iam.RolePolicyAttachmentArgs{
-		Role:      clusterRole.Name,
-		PolicyArn: pulumi.String("arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"),
-	}, opts...)
-	if err != nil {
-		return nil, err
-	}
-
 	// EKS cluster
 	cluster, err := awseks.NewCluster(ctx, fmt.Sprintf("%s-cluster", name), &awseks.ClusterArgs{
 		Name:    pulumi.String(name),
-		RoleArn: clusterRole.Arn,
+		RoleArn: args.ClusterRoleArn,
 		VpcConfig: &awseks.ClusterVpcConfigArgs{
 			SubnetIds:             args.PrivateSubnetIds,
 			EndpointPrivateAccess: pulumi.Bool(true),
@@ -110,7 +82,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			BootstrapClusterCreatorAdminPermissions: pulumi.Bool(true),
 		},
 		Tags: roleTags(fmt.Sprintf("%s-cluster", name), args.Role),
-	}, append(opts, pulumi.DependsOn([]pulumi.Resource{clusterRole}))...)
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -144,48 +116,10 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
-	// Node group IAM role
-	nodeRoleDoc, err := json.Marshal(map[string]interface{}{
-		"Version": "2012-10-17",
-		"Statement": []map[string]interface{}{
-			{
-				"Effect":    "Allow",
-				"Principal": map[string]string{"Service": "ec2.amazonaws.com"},
-				"Action":    "sts:AssumeRole",
-			},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	nodeRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-node-role", name), &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(string(nodeRoleDoc)),
-		Tags:             tags.Name(fmt.Sprintf("%s-node-role", name)),
-	}, opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	nodePolicies := []string{
-		"arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
-		"arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
-		"arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
-	}
-	for i, policy := range nodePolicies {
-		_, err = iam.NewRolePolicyAttachment(ctx, fmt.Sprintf("%s-node-policy-%d", name, i), &iam.RolePolicyAttachmentArgs{
-			Role:      nodeRole.Name,
-			PolicyArn: pulumi.String(policy),
-		}, opts...)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	// Managed node group
 	nodeGroup, err := awseks.NewNodeGroup(ctx, fmt.Sprintf("%s-nodes", name), &awseks.NodeGroupArgs{
 		ClusterName:   cluster.Name,
-		NodeRoleArn:   nodeRole.Arn,
+		NodeRoleArn:   args.NodeRoleArn,
 		SubnetIds:     args.PrivateSubnetIds,
 		InstanceTypes: pulumi.StringArray{pulumi.String(args.InstanceType)},
 		ScalingConfig: &awseks.NodeGroupScalingConfigArgs{
@@ -194,7 +128,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			MaxSize:     pulumi.Int(args.NodeCount + 2),
 		},
 		Tags: roleTags(fmt.Sprintf("%s-nodes", name), args.Role),
-	}, append(opts, pulumi.DependsOn([]pulumi.Resource{cluster, nodeRole}))...)
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{cluster}))...)
 	if err != nil {
 		return nil, err
 	}
@@ -214,33 +148,11 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	out := &Outputs{}
 
 	if args.ArgoCd != nil {
-		capRoleDoc, err := json.Marshal(map[string]interface{}{
-			"Version": "2012-10-17",
-			"Statement": []map[string]interface{}{
-				{
-					"Effect":    "Allow",
-					"Principal": map[string]string{"Service": "capabilities.eks.amazonaws.com"},
-					"Action":    []string{"sts:AssumeRole", "sts:TagSession"},
-				},
-			},
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		capRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-argocd-capability-role", name), &iam.RoleArgs{
-			AssumeRolePolicy: pulumi.String(string(capRoleDoc)),
-			Tags:             tags.Name(fmt.Sprintf("%s-argocd-capability-role", name)),
-		}, opts...)
-		if err != nil {
-			return nil, err
-		}
-
 		capability, err := awseks.NewCapability(ctx, fmt.Sprintf("%s-argocd", name), &awseks.CapabilityArgs{
 			ClusterName:             cluster.Name,
 			CapabilityName:          pulumi.String("argocd"),
 			Type:                    pulumi.String("ARGOCD"),
-			RoleArn:                 capRole.Arn,
+			RoleArn:                 args.ArgoCd.RoleArn,
 			DeletePropagationPolicy: pulumi.String("RETAIN"),
 			Configuration: &awseks.CapabilityConfigurationArgs{
 				ArgoCd: &awseks.CapabilityConfigurationArgoCdArgs{
@@ -270,7 +182,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 
 		_, err = awseks.NewAccessPolicyAssociation(ctx, fmt.Sprintf("%s-argocd-cluster-admin", name), &awseks.AccessPolicyAssociationArgs{
 			ClusterName:  cluster.Name,
-			PrincipalArn: capRole.Arn,
+			PrincipalArn: args.ArgoCd.RoleArn,
 			PolicyArn:    pulumi.String(clusterAdminPolicyArn),
 			AccessScope:  &awseks.AccessPolicyAssociationAccessScopeArgs{Type: pulumi.String("cluster")},
 		}, append(opts, pulumi.DependsOn([]pulumi.Resource{capability}))...)
@@ -278,7 +190,6 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			return nil, err
 		}
 
-		out.ArgoCdRoleArn = capRole.Arn
 		out.ArgoCdServerUrl = capability.Configuration.ArgoCd().ServerUrl().Elem()
 	}
 

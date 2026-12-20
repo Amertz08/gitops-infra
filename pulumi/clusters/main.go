@@ -45,6 +45,29 @@ func readNetwork(ctx *pulumi.Context, cfg *config.Config) (*network, error) {
 	}, nil
 }
 
+// clusterIam is what a clusters stack reads from the IAM stack that owns its cluster roles.
+type clusterIam struct {
+	ref                         *pulumi.StackReference
+	clusterRoleArn, nodeRoleArn pulumi.StringOutput
+	lbcRoleArn, lbcRoleName     pulumi.StringOutput
+}
+
+func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
+	ref, err := pulumi.NewStackReference(ctx, "iam-stack", &pulumi.StackReferenceArgs{
+		Name: pulumi.String(cfg.Require("iamStackRef")),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &clusterIam{
+		ref:            ref,
+		clusterRoleArn: stringOutput(ref, "clusterRoleArn"),
+		nodeRoleArn:    stringOutput(ref, "nodeRoleArn"),
+		lbcRoleArn:     stringOutput(ref, "lbcRoleArn"),
+		lbcRoleName:    stringOutput(ref, "lbcRoleName"),
+	}, nil
+}
+
 func stringArrayOutput(ref *pulumi.StackReference, key string) pulumi.StringArrayOutput {
 	return ref.GetOutput(pulumi.String(key)).ApplyT(func(v any) ([]string, error) {
 		return toStrings(key, v)
@@ -68,9 +91,28 @@ func toStrings(key string, v any) ([]string, error) {
 	return out, nil
 }
 
+func stringOutput(ref *pulumi.StackReference, key string) pulumi.StringOutput {
+	return ref.GetOutput(pulumi.String(key)).ApplyT(func(v any) (string, error) {
+		return toString(key, v)
+	}).(pulumi.StringOutput)
+}
+
+// toString converts a stack-reference string output; a missing output (nil) is an error.
+func toString(key string, v any) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("stack output %s: want a string, got %T", key, v)
+	}
+	return s, nil
+}
+
 func deployOps(ctx *pulumi.Context) error {
 	cfg := config.New(ctx, "clusters")
 	net, err := readNetwork(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	iam, err := readIam(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -93,10 +135,13 @@ func deployOps(ctx *pulumi.Context) error {
 		InstanceType:     cfg.Require("eksInstanceType"),
 		NodeCount:        cfg.RequireInt("eksNodeCount"),
 		ApiAllowedCidrs:  pulumi.StringArray{net.vpcCidr},
+		ClusterRoleArn:   iam.clusterRoleArn,
+		NodeRoleArn:      iam.nodeRoleArn,
 		ArgoCd: &eks.ArgoCdArgs{
 			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),
 			IdcRegion:      cfg.Require("argocdIdcRegion"),
 			AdminGroupId:   cfg.Require("argocdAdminGroupId"),
+			RoleArn:        stringOutput(iam.ref, "argocdCapabilityRoleArn"),
 		},
 	})
 	if err != nil {
@@ -116,6 +161,8 @@ func deployOps(ctx *pulumi.Context) error {
 		ClusterName:            eksOut.ClusterName,
 		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
 		InternalAllowedCidrs:   internal,
+		LbControllerRoleArn:    iam.lbcRoleArn,
+		LbControllerRoleName:   iam.lbcRoleName,
 	})
 	if err != nil {
 		return err
@@ -126,7 +173,6 @@ func deployOps(ctx *pulumi.Context) error {
 	ctx.Export("clusterEndpoint", eksOut.ClusterEndpoint)
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
-	ctx.Export("argocdCapabilityRoleArn", eksOut.ArgoCdRoleArn)
 	ctx.Export("argocdServerUrl", eksOut.ArgoCdServerUrl)
 	exportIngress(ctx, ingressOut)
 	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
@@ -142,9 +188,13 @@ func deployApps(ctx *pulumi.Context) error {
 	if err != nil {
 		return err
 	}
+	iam, err := readIam(ctx, cfg)
+	if err != nil {
+		return err
+	}
 
-	opsRef, err := pulumi.NewStackReference(ctx, "ops-clusters-stack", &pulumi.StackReferenceArgs{
-		Name: pulumi.String(cfg.Require("opsStackRef")),
+	opsIamRef, err := pulumi.NewStackReference(ctx, "ops-iam-stack", &pulumi.StackReferenceArgs{
+		Name: pulumi.String(cfg.Require("opsIamStackRef")),
 	})
 	if err != nil {
 		return err
@@ -161,7 +211,9 @@ func deployApps(ctx *pulumi.Context) error {
 		NodeCount:        cfg.RequireInt("eksNodeCount"),
 		// The ops VPC: VPN clients arrive SNATed from it, and ops workloads reach apps clusters over the TGW.
 		ApiAllowedCidrs: pulumi.StringArray{opsCidr},
-		ArgoCdRoleArn:   opsRef.GetStringOutput(pulumi.String("argocdCapabilityRoleArn")),
+		ClusterRoleArn:  iam.clusterRoleArn,
+		NodeRoleArn:     iam.nodeRoleArn,
+		ArgoCdRoleArn:   stringOutput(opsIamRef, "argocdCapabilityRoleArn"),
 	})
 	if err != nil {
 		return err
@@ -176,6 +228,8 @@ func deployApps(ctx *pulumi.Context) error {
 		ClusterName:            eksOut.ClusterName,
 		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
 		InternalAllowedCidrs:   pulumi.StringArray{net.vpcCidr, opsCidr},
+		LbControllerRoleArn:    iam.lbcRoleArn,
+		LbControllerRoleName:   iam.lbcRoleName,
 	})
 	if err != nil {
 		return err
@@ -199,5 +253,4 @@ func exportIngress(ctx *pulumi.Context, out *ingress.Outputs) {
 	ctx.Export("publicHttpsTargetGroupArn", out.PublicHttpsTargetGroupArn)
 	ctx.Export("internalHttpTargetGroupArn", out.InternalHttpTargetGroupArn)
 	ctx.Export("internalHttpsTargetGroupArn", out.InternalHttpsTargetGroupArn)
-	ctx.Export("lbControllerRoleArn", out.LbControllerRoleArn)
 }

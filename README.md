@@ -7,6 +7,8 @@ GitOps infrastructure repository.
 | Directory | Purpose |
 |---|---|
 | `pulumi/networking/` | Pulumi Go IaC — VPCs, Transit Gateway, Client VPN |
+| `pulumi/ops-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the ops cluster, plus the Argo CD capability role |
+| `pulumi/app-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the qa-apps and prod-apps clusters |
 | `pulumi/clusters/` | Pulumi Go IaC — EKS clusters (ops, qa-apps, prod-apps) and their NLBs |
 | `apps/` | Team application workloads |
 | `.claude/skills/` | Claude Code skills for this repo |
@@ -83,7 +85,7 @@ images:
 
 ## Provisioning AWS infrastructure
 
-The underlying network (VPCs, Transit Gateway, Client VPN) is managed by the Pulumi project in `pulumi/networking/`; the EKS clusters live in `pulumi/clusters/`. Run both before the cluster bootstrap steps below.
+The underlying network (VPCs, Transit Gateway, Client VPN) is managed by the Pulumi project in `pulumi/networking/`. The cluster IAM roles live in `pulumi/ops-cluster-iam/` and `pulumi/app-cluster-iam/`, and the EKS clusters in `pulumi/clusters/`. Run networking, then both IAM projects, then clusters, before the cluster bootstrap steps below.
 
 Three stacks — `ops`, `qa`, `prod` — must be deployed in order:
 
@@ -115,16 +117,19 @@ pulumi stack output vpnClientConfig --show-secrets > ~/.config/vpn/gitops-ops.ov
 
 ### Clusters
 
-EKS clusters deploy after networking, from the separate `pulumi/clusters/` project, so they can be destroyed and recreated without touching networking. Update `clusters:networkingStackRef` and `clusters:opsStackRef` in `pulumi/clusters/Pulumi.<stack>.yaml` to your Pulumi org.
+The cluster IAM roles deploy from `pulumi/ops-cluster-iam/` (`ops`) and `pulumi/app-cluster-iam/` (`qa`, `prod`) after networking and before clusters. They are separate from the clusters stacks so the EKS clusters can be destroyed and recreated without deleting the roles they reference. Update `clusters:iamStackRef` and `clusters:networkingStackRef` in `pulumi/clusters/Pulumi.<stack>.yaml` to your Pulumi org (`clusters:opsIamStackRef` on `qa` and `prod`).
 
 ```bash
+cd pulumi/ops-cluster-iam  && pulumi stack select ops  && pulumi up
+cd pulumi/app-cluster-iam  && pulumi stack select qa   && pulumi up
+cd pulumi/app-cluster-iam  && pulumi stack select prod && pulumi up
 cd pulumi/clusters
 pulumi stack select ops  && pulumi up
 pulumi stack select qa   && pulumi up
 pulumi stack select prod && pulumi up
 ```
 
-Teardown: run `pulumi destroy` on `prod` and `qa` before `ops`, because the apps clusters grant the ops Argo CD role access.
+Teardown: run `pulumi destroy` on `prod` and `qa` before `ops`, because the apps clusters grant the ops Argo CD role access. Destroying a clusters stack leaves its IAM roles in place; destroy an IAM stack only after its clusters are gone.
 
 | Stack | VPC CIDR | EKS cluster | Notes |
 |-------|----------|-------------|-------|

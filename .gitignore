@@ -5,3 +5,5 @@
 # Pulumi build artifacts
 pulumi/networking/networking
 pulumi/clusters/clusters
+pulumi/ops-cluster-iam/ops-cluster-iam
+pulumi/app-cluster-iam/app-cluster-iam

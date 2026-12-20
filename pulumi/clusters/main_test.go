@@ -21,6 +21,7 @@ const (
 	tgType                = "aws:lb/targetGroup:TargetGroup"
 	listenerType          = "aws:lb/listener:Listener"
 	podIdentityType       = "aws:eks/podIdentityAssociation:PodIdentityAssociation"
+	iamRoleType           = "aws:iam/role:Role"
 
 	opsCapabilityRoleArn = "arn:aws:iam::111122223333:role/ops-argocd-capability-role"
 	clusterAdminPolicy   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
@@ -69,7 +70,8 @@ func stackConfig(stack string) map[string]string {
 		"clusters:eksInstanceType":      "m5.large",
 		"clusters:eksNodeCount":         "2",
 		"clusters:networkingStackRef":   "org/networking/" + stack,
-		"clusters:opsStackRef":          "org/clusters/ops",
+		"clusters:iamStackRef":          "org/iam/" + stack,
+		"clusters:opsIamStackRef":       "org/ops-iam/ops",
 		"clusters:argocdIdcInstanceArn": "arn:aws:sso:::instance/ssoins-72232d93522832a8",
 		"clusters:argocdIdcRegion":      "us-east-1",
 		"clusters:argocdAdminGroupId":   "d4980448-70e1-70f7-be68-c0ba71b75f2f",
@@ -92,6 +94,24 @@ func networkingOutputs(stack, octet string) resource.PropertyMap {
 	return resource.NewPropertyMapFromMap(outs)
 }
 
+// iamOutputs mirrors what the cluster IAM stack of the same environment exports.
+func iamOutputs(stack string) resource.PropertyMap {
+	name := stack + "-apps"
+	if stack == "ops" {
+		name = "ops"
+	}
+	outs := map[string]interface{}{
+		"clusterRoleArn": "arn:aws:iam::111122223333:role/" + name + "-cluster-role",
+		"nodeRoleArn":    "arn:aws:iam::111122223333:role/" + name + "-node-role",
+		"lbcRoleArn":     "arn:aws:iam::111122223333:role/" + name + "-lbc-role",
+		"lbcRoleName":    name + "-lbc-role",
+	}
+	if stack == "ops" {
+		outs["argocdCapabilityRoleArn"] = opsCapabilityRoleArn
+	}
+	return resource.NewPropertyMapFromMap(outs)
+}
+
 func objectOf(t *testing.T, v resource.PropertyValue) resource.PropertyMap {
 	t.Helper()
 	if !v.IsObject() {
@@ -110,13 +130,14 @@ func runStack(t *testing.T, stack string) []pulumi.MockResourceArgs {
 	t.Setenv("PULUMI_CONFIG", string(raw))
 	m := &recordingMocks{stackOutputs: map[string]resource.PropertyMap{
 		"networking-stack": networkingOutputs(stack, octet),
+		"iam-stack":        iamOutputs(stack),
+		"ops-iam-stack": resource.NewPropertyMapFromMap(map[string]interface{}{
+			"argocdCapabilityRoleArn": opsCapabilityRoleArn,
+		}),
 	}}
 	program := deployOps
 	if stack != "ops" {
 		program = deployApps
-		m.stackOutputs["ops-clusters-stack"] = resource.NewPropertyMapFromMap(map[string]interface{}{
-			"argocdCapabilityRoleArn": opsCapabilityRoleArn,
-		})
 	}
 	if err := pulumi.RunErr(program, pulumi.WithMocks("clusters", stack, m)); err != nil {
 		t.Fatalf("%s stack: %v", stack, err)
@@ -355,6 +376,9 @@ func TestOpsArgoCdCapability(t *testing.T) {
 	if got := input(c, "capabilityName").StringValue(); got != "argocd" {
 		t.Errorf("capabilityName = %q, want argocd", got)
 	}
+	if got := input(c, "roleArn").StringValue(); got != opsCapabilityRoleArn {
+		t.Errorf("roleArn = %q, want %q", got, opsCapabilityRoleArn)
+	}
 	if got := input(c, "deletePropagationPolicy").StringValue(); got != "RETAIN" {
 		t.Errorf("deletePropagationPolicy = %q, want RETAIN", got)
 	}
@@ -400,6 +424,9 @@ func TestOpsArgoCdCapability(t *testing.T) {
 	if n := len(ofType(rs, accessEntryType)); n != 0 {
 		t.Errorf("access entries = %d, want 0", n)
 	}
+	if got := input(assocs[0], "principalArn").StringValue(); got != opsCapabilityRoleArn {
+		t.Errorf("association principalArn = %q, want %q", got, opsCapabilityRoleArn)
+	}
 }
 
 func TestAppsClustersGrantArgoCdAccess(t *testing.T) {
@@ -428,5 +455,55 @@ func TestAppsClustersGrantArgoCdAccess(t *testing.T) {
 				t.Errorf("policyArn = %q, want %q", got, clusterAdminPolicy)
 			}
 		})
+	}
+}
+
+func TestClustersUseExternalIamRoles(t *testing.T) {
+	cases := []struct {
+		stack, name string
+	}{
+		{"ops", "ops"},
+		{"qa", "qa-apps"},
+		{"prod", "prod-apps"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.stack, func(t *testing.T) {
+			rs := runStack(t, tc.stack)
+
+			if n := len(ofType(rs, iamRoleType)); n != 0 {
+				t.Errorf("clusters stack creates %d IAM roles, want 0", n)
+			}
+			clusters := ofType(rs, clusterType)
+			if got := input(clusters[0], "roleArn").StringValue(); got != "arn:aws:iam::111122223333:role/"+tc.name+"-cluster-role" {
+				t.Errorf("cluster roleArn = %q", got)
+			}
+			nodeGroups := ofType(rs, "aws:eks/nodeGroup:NodeGroup")
+			if len(nodeGroups) != 1 {
+				t.Fatalf("want 1 node group, got %d", len(nodeGroups))
+			}
+			if got := input(nodeGroups[0], "nodeRoleArn").StringValue(); got != "arn:aws:iam::111122223333:role/"+tc.name+"-node-role" {
+				t.Errorf("nodeRoleArn = %q", got)
+			}
+			lbcPolicies := ofType(rs, "aws:iam/rolePolicy:RolePolicy")
+			if len(lbcPolicies) != 1 {
+				t.Fatalf("want 1 LBC role policy, got %d", len(lbcPolicies))
+			}
+			if got := input(lbcPolicies[0], "role").StringValue(); got != tc.name+"-lbc-role" {
+				t.Errorf("LBC policy role = %q, want %q", got, tc.name+"-lbc-role")
+			}
+			pias := ofType(rs, podIdentityType)
+			if got := input(pias[0], "roleArn").StringValue(); got != "arn:aws:iam::111122223333:role/"+tc.name+"-lbc-role" {
+				t.Errorf("pod identity roleArn = %q", got)
+			}
+		})
+	}
+}
+
+func TestToStringRejectsMissingOutput(t *testing.T) {
+	if _, err := toString("lbcRoleArn", nil); err == nil {
+		t.Errorf("toString(nil) returned no error")
+	}
+	if got, err := toString("lbcRoleArn", "arn"); err != nil || got != "arn" {
+		t.Errorf("toString(string) = %q, %v", got, err)
 	}
 }
