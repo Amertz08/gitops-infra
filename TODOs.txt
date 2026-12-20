@@ -1,2 +1,6 @@
 - ExternalDNS
 - App cluster OPS tooling
+- Cert manager IAM role
+- NLB route53 records
+- Public hosted zones
+- Private CA cert manager add on
