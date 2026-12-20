@@ -19,8 +19,6 @@ type Args struct {
 type Outputs struct {
 	ClusterRoleArn         pulumi.StringOutput
 	NodeRoleArn            pulumi.StringOutput
-	LbcRoleArn             pulumi.StringOutput
-	LbcRoleName            pulumi.StringOutput
 	ArgoCdRoleArn          pulumi.StringOutput
 	ExternalSecretsRoleArn pulumi.StringOutput
 }
@@ -108,26 +106,6 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		}
 	}
 
-	lbcRoleDoc, err := json.Marshal(map[string]any{
-		"Version": "2012-10-17",
-		"Statement": []any{map[string]any{
-			"Effect":    "Allow",
-			"Principal": map[string]any{"Service": "pods.eks.amazonaws.com"},
-			"Action":    []string{"sts:AssumeRole", "sts:TagSession"},
-		}},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	lbcRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-lbc-role", name), &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(string(lbcRoleDoc)),
-		Tags:             tags.Name(fmt.Sprintf("%s-lbc-role", name)),
-	}, opts...)
-	if err != nil {
-		return nil, err
-	}
-
 	capRoleDoc, err := json.Marshal(map[string]interface{}{
 		"Version": "2012-10-17",
 		"Statement": []map[string]interface{}{
@@ -209,8 +187,6 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	return &Outputs{
 		ClusterRoleArn:         clusterRole.Arn,
 		NodeRoleArn:            nodeRole.Arn,
-		LbcRoleArn:             lbcRole.Arn,
-		LbcRoleName:            lbcRole.Name,
 		ArgoCdRoleArn:          capRole.Arn,
 		ExternalSecretsRoleArn: esoRole.Arn,
 	}, nil

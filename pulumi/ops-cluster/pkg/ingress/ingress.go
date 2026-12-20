@@ -1,26 +1,27 @@
-// Package ingress creates the per-cluster internet-facing and internal NLBs that
-// pass TCP 80/443 through to Envoy, plus the policy that lets the AWS Load Balancer
-// Controller bind Envoy pods to the target groups (TargetGroupBinding). The controller
-// role itself lives in the cluster IAM projects, so it survives cluster destroy.
+// Package ingress creates the internet-facing and internal NLBs that pass TCP 80/443 through to
+// Envoy Gateway. Each NLB fronts one Gateway, whose Envoy Service is a NodePort Service with fixed
+// node ports; the target groups are instance targets on those ports, and the managed node group's
+// Auto Scaling group registers every node in them.
 package ingress
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/tags"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/autoscaling"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
-	awseks "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/eks"
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/lb"
 	awsvpc "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/vpc"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// Envoy Gateway runs listeners 80/443 on container ports 10080/10443 (privileged port + 10000).
+// Node ports of the Envoy Gateway Services. They must equal the nodePort values in
+// ops-cluster/envoy-gateway/gateways/public.yaml (public NLB) and private.yaml (internal NLB).
 const (
-	HttpTargetPort  = 10080
-	HttpsTargetPort = 10443
+	PublicHttpNodePort    = 30080
+	PublicHttpsNodePort   = 30443
+	InternalHttpNodePort  = 31080
+	InternalHttpsNodePort = 31443
 )
 
 type Args struct {
@@ -29,116 +30,38 @@ type Args struct {
 	VpcId                  pulumi.StringInput
 	PublicSubnetIds        pulumi.StringArrayInput
 	PrivateSubnetIds       pulumi.StringArrayInput
-	ClusterName            pulumi.StringInput
 	ClusterSecurityGroupId pulumi.StringInput
+	// NodeAsgName is the managed node group's Auto Scaling group; it is attached to every target group.
+	NodeAsgName pulumi.StringInput
 	// InternalAllowedCidrs may reach the internal NLB on 80/443.
 	InternalAllowedCidrs pulumi.StringArray
-	// LbControllerRoleArn and LbControllerRoleName identify the controller role owned by the cluster IAM projects.
-	LbControllerRoleArn  pulumi.StringInput
-	LbControllerRoleName pulumi.StringInput
 }
 
 type Outputs struct {
-	PublicNlbDnsName            pulumi.StringOutput
-	InternalNlbDnsName          pulumi.StringOutput
-	PublicHttpTargetGroupArn    pulumi.StringOutput
-	PublicHttpsTargetGroupArn   pulumi.StringOutput
-	InternalHttpTargetGroupArn  pulumi.StringOutput
-	InternalHttpsTargetGroupArn pulumi.StringOutput
-}
-
-type nlb struct {
-	dnsName          pulumi.StringOutput
-	httpTargetGroup  pulumi.StringOutput
-	httpsTargetGroup pulumi.StringOutput
+	PublicNlbDnsName   pulumi.StringOutput
+	InternalNlbDnsName pulumi.StringOutput
 }
 
 func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Outputs, error) {
-	pub, err := newNlb(ctx, args, "pub", false, args.PublicSubnetIds, pulumi.StringArray{pulumi.String("0.0.0.0/0")}, opts...)
+	pub, err := newNlb(ctx, args, "pub", false, args.PublicSubnetIds, pulumi.StringArray{pulumi.String("0.0.0.0/0")}, PublicHttpNodePort, PublicHttpsNodePort, opts...)
 	if err != nil {
 		return nil, err
 	}
-	internal, err := newNlb(ctx, args, "int", true, args.PrivateSubnetIds, args.InternalAllowedCidrs, opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	n := args.Name
-
-	// Pulumi owns the NLBs, so the controller only describes and (de)registers targets.
-	_, err = iam.NewRolePolicy(ctx, fmt.Sprintf("%s-lbc-policy", n), &iam.RolePolicyArgs{
-		Role: args.LbControllerRoleName,
-		Policy: pulumi.All(pub.httpTargetGroup, pub.httpsTargetGroup, internal.httpTargetGroup, internal.httpsTargetGroup).
-			ApplyT(func(arns []any) (string, error) {
-				tgs := make([]string, len(arns))
-				for i, a := range arns {
-					tgs[i] = a.(string)
-				}
-				b, err := json.Marshal(map[string]any{
-					"Version": "2012-10-17",
-					"Statement": []any{
-						map[string]any{
-							"Effect": "Allow",
-							"Action": []string{
-								"elasticloadbalancing:DescribeLoadBalancers",
-								"elasticloadbalancing:DescribeTargetGroups",
-								"elasticloadbalancing:DescribeTargetHealth",
-								"elasticloadbalancing:DescribeListeners",
-								"elasticloadbalancing:DescribeTags",
-								"elasticloadbalancing:DescribeTargetGroupAttributes",
-								"elasticloadbalancing:DescribeLoadBalancerAttributes",
-								"ec2:DescribeInstances",
-								"ec2:DescribeNetworkInterfaces",
-								"ec2:DescribeSecurityGroups",
-								"ec2:DescribeSubnets",
-								"ec2:DescribeVpcs",
-								"ec2:DescribeAvailabilityZones",
-								"ec2:DescribeTags",
-							},
-							"Resource": "*",
-						},
-						map[string]any{
-							"Effect": "Allow",
-							"Action": []string{
-								"elasticloadbalancing:RegisterTargets",
-								"elasticloadbalancing:DeregisterTargets",
-							},
-							"Resource": tgs,
-						},
-					},
-				})
-				return string(b), err
-			}).(pulumi.StringOutput),
-	}, opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = awseks.NewPodIdentityAssociation(ctx, fmt.Sprintf("%s-lbc-pod-identity", n), &awseks.PodIdentityAssociationArgs{
-		ClusterName:    args.ClusterName,
-		Namespace:      pulumi.String("kube-system"),
-		ServiceAccount: pulumi.String("aws-load-balancer-controller"),
-		RoleArn:        args.LbControllerRoleArn,
-		Tags:           tags.Name(fmt.Sprintf("%s-lbc-pod-identity", n)),
-	}, opts...)
+	internal, err := newNlb(ctx, args, "int", true, args.PrivateSubnetIds, args.InternalAllowedCidrs, InternalHttpNodePort, InternalHttpsNodePort, opts...)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Outputs{
-		PublicNlbDnsName:            pub.dnsName,
-		InternalNlbDnsName:          internal.dnsName,
-		PublicHttpTargetGroupArn:    pub.httpTargetGroup,
-		PublicHttpsTargetGroupArn:   pub.httpsTargetGroup,
-		InternalHttpTargetGroupArn:  internal.httpTargetGroup,
-		InternalHttpsTargetGroupArn: internal.httpsTargetGroup,
+		PublicNlbDnsName:   pub,
+		InternalNlbDnsName: internal,
 	}, nil
 }
 
-// newNlb creates one NLB with TCP 80/443 listeners forwarding to IP target groups on the
-// Envoy ports. Logical names stay short: AWS caps NLB and target group names at 32
-// characters, including Pulumi's 8-character autoname suffix.
-func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnets pulumi.StringArrayInput, ingressCidrs pulumi.StringArray, opts ...pulumi.ResourceOption) (*nlb, error) {
+// newNlb creates one NLB with TCP 80/443 listeners forwarding to instance target groups on the
+// Envoy NodePorts, attached to the node Auto Scaling group. Logical names stay short: AWS caps
+// NLB and target group names at 32 characters, including Pulumi's 8-character autoname suffix.
+func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnets pulumi.StringArrayInput, ingressCidrs pulumi.StringArray, httpNodePort, httpsNodePort int, opts ...pulumi.ResourceOption) (pulumi.StringOutput, error) {
 	prefix := fmt.Sprintf("%s-%s", args.Name, scheme)
 
 	sg, err := ec2.NewSecurityGroup(ctx, prefix+"-nlb-sg", &ec2.SecurityGroupArgs{
@@ -147,7 +70,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 		Tags:        tags.Name(prefix + "-nlb-sg"),
 	}, opts...)
 	if err != nil {
-		return nil, err
+		return pulumi.StringOutput{}, err
 	}
 
 	for i, cidr := range ingressCidrs {
@@ -162,37 +85,37 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 				Tags:            tags.Name(name),
 			}, opts...)
 			if err != nil {
-				return nil, err
+				return pulumi.StringOutput{}, err
 			}
 		}
 	}
 
-	for _, tport := range []int{HttpTargetPort, HttpsTargetPort} {
-		outName := fmt.Sprintf("%s-nlb-out-%d", prefix, tport)
+	for _, port := range []int{httpNodePort, httpsNodePort} {
+		outName := fmt.Sprintf("%s-nlb-out-%d", prefix, port)
 		_, err = awsvpc.NewSecurityGroupEgressRule(ctx, outName, &awsvpc.SecurityGroupEgressRuleArgs{
 			SecurityGroupId:           sg.ID(),
 			ReferencedSecurityGroupId: args.ClusterSecurityGroupId,
 			IpProtocol:                pulumi.String("tcp"),
-			FromPort:                  pulumi.Int(tport),
-			ToPort:                    pulumi.Int(tport),
+			FromPort:                  pulumi.Int(port),
+			ToPort:                    pulumi.Int(port),
 			Tags:                      tags.Name(outName),
 		}, opts...)
 		if err != nil {
-			return nil, err
+			return pulumi.StringOutput{}, err
 		}
 
-		inName := fmt.Sprintf("%s-nlb-to-pods-%d", prefix, tport)
+		inName := fmt.Sprintf("%s-nlb-to-nodes-%d", prefix, port)
 		_, err = awsvpc.NewSecurityGroupIngressRule(ctx, inName, &awsvpc.SecurityGroupIngressRuleArgs{
 			SecurityGroupId:           args.ClusterSecurityGroupId,
 			ReferencedSecurityGroupId: sg.ID(),
 			IpProtocol:                pulumi.String("tcp"),
-			FromPort:                  pulumi.Int(tport),
-			ToPort:                    pulumi.Int(tport),
-			Description:               pulumi.String(fmt.Sprintf("%s NLB to Envoy", scheme)),
+			FromPort:                  pulumi.Int(port),
+			ToPort:                    pulumi.Int(port),
+			Description:               pulumi.String(fmt.Sprintf("%s NLB to Envoy NodePort", scheme)),
 			Tags:                      tags.Name(inName),
 		}, opts...)
 		if err != nil {
-			return nil, err
+			return pulumi.StringOutput{}, err
 		}
 	}
 
@@ -205,26 +128,24 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 		Tags:                         tags.Name(prefix + "-nlb"),
 	}, opts...)
 	if err != nil {
-		return nil, err
+		return pulumi.StringOutput{}, err
 	}
 
-	out := &nlb{dnsName: lbRes.DnsName}
 	for _, l := range []struct {
-		suffix     string
-		port       int
-		targetPort int
-		arn        *pulumi.StringOutput
+		suffix   string
+		port     int
+		nodePort int
 	}{
-		{"http", 80, HttpTargetPort, &out.httpTargetGroup},
-		{"https", 443, HttpsTargetPort, &out.httpsTargetGroup},
+		{"http", 80, httpNodePort},
+		{"https", 443, httpsNodePort},
 	} {
 		tgName := fmt.Sprintf("%s-%s", prefix, l.suffix)
 		tg, err := lb.NewTargetGroup(ctx, tgName, &lb.TargetGroupArgs{
-			Port:       pulumi.Int(l.targetPort),
+			Port:       pulumi.Int(l.nodePort),
 			Protocol:   pulumi.String("TCP"),
-			TargetType: pulumi.String("ip"),
+			TargetType: pulumi.String("instance"),
 			VpcId:      args.VpcId,
-			// The pod SG rules reference the NLB SG, which only matches when the NLB is the source.
+			// The node SG rules reference the NLB SG, which only matches when the NLB is the source.
 			PreserveClientIp: pulumi.String("false"),
 			HealthCheck: &lb.TargetGroupHealthCheckArgs{
 				Protocol: pulumi.String("TCP"),
@@ -233,7 +154,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 			Tags: tags.Name(tgName),
 		}, opts...)
 		if err != nil {
-			return nil, err
+			return pulumi.StringOutput{}, err
 		}
 
 		listenerName := fmt.Sprintf("%s-%d", prefix, l.port)
@@ -250,10 +171,17 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 			Tags: tags.Name(listenerName),
 		}, opts...)
 		if err != nil {
-			return nil, err
+			return pulumi.StringOutput{}, err
 		}
-		*l.arn = tg.Arn
+
+		_, err = autoscaling.NewAttachment(ctx, tgName+"-asg", &autoscaling.AttachmentArgs{
+			AutoscalingGroupName: args.NodeAsgName,
+			LbTargetGroupArn:     tg.Arn,
+		}, opts...)
+		if err != nil {
+			return pulumi.StringOutput{}, err
+		}
 	}
 
-	return out, nil
+	return lbRes.DnsName, nil
 }
