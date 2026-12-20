@@ -31,7 +31,7 @@ spec:
             loki:
               auth_enabled: false
               commonConfig:
-                replication_factor: 1
+                replication_factor: 3
               schemaConfig:
                 configs:
                   - from: "2026-12-01"
@@ -54,9 +54,22 @@ spec:
                 retention_enabled: true
                 delete_request_store: s3
             singleBinary:
-              replicas: 1
+              replicas: 3
               persistence:
-                enabled: false
+                enabled: true
+                size: 10Gi
+                storageClass: gp3
+              podDisruptionBudget:
+                maxUnavailable: 1
+              topologySpreadConstraints:
+                - maxSkew: 1
+                  topologyKey: topology.kubernetes.io/zone
+                  whenUnsatisfiable: DoNotSchedule
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/component: single-binary
+                      app.kubernetes.io/instance: loki
+                      app.kubernetes.io/name: loki
               nodeSelector:
                 workload: infrastructure
               resources:

@@ -27,9 +27,22 @@ spec:
             valuesObject:
               serviceAccount:
                 name: external-secrets
+              replicaCount: 2
+              leaderElect: true # also enables leader election for cert-controller
+              podDisruptionBudget: {enabled: true, minAvailable: 1}
+              webhook:
+                replicaCount: 2
+                podDisruptionBudget: {enabled: true, minAvailable: 1}
+              certController:
+                replicaCount: 2
+                podDisruptionBudget: {enabled: true, minAvailable: 1}
               global:
                 nodeSelector:
                   workload: infrastructure
+                topologySpreadConstraints: # chart injects each component's selector labels
+                  - maxSkew: 1
+                    topologyKey: topology.kubernetes.io/zone
+                    whenUnsatisfiable: DoNotSchedule
         - repoURL: https://github.com/Amertz08/gitops-infra.git
           targetRevision: main
           path: ops-cluster/external-secrets/stores

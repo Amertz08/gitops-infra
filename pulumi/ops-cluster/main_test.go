@@ -239,15 +239,15 @@ func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 	}
 
 	addons := ofType(rs, addonType)
-	if len(addons) != 3 {
-		t.Fatalf("want 3 addons, got %d", len(addons))
+	if len(addons) != 4 {
+		t.Fatalf("want 4 addons, got %d", len(addons))
 	}
 	addonNames := map[string]bool{}
 	for _, a := range addons {
 		addonNames[input(a, "addonName").StringValue()] = true
 	}
-	if !sameSet(addonNames, "eks-pod-identity-agent", "cert-manager", "aws-ebs-csi-driver") {
-		t.Errorf("addon names = %v, want eks-pod-identity-agent, cert-manager and aws-ebs-csi-driver", addonNames)
+	if !sameSet(addonNames, "eks-pod-identity-agent", "cert-manager", "aws-ebs-csi-driver", "coredns") {
+		t.Errorf("addon names = %v, want eks-pod-identity-agent, cert-manager, aws-ebs-csi-driver and coredns", addonNames)
 	}
 
 	rules := withPrefix(ofType(rs, sgIngressType), "ops-api-ingress-")
@@ -765,6 +765,41 @@ func TestOpsCertManagerAddon(t *testing.T) {
 	}
 	if !input(agents[0], "configurationValues").IsNull() {
 		t.Errorf("pod-identity-agent configurationValues is set, want unset (DaemonSet)")
+	}
+}
+
+func TestOpsCorednsAddon(t *testing.T) {
+	rs := runStack(t)
+	addons := withPrefix(ofType(rs, addonType), "ops-coredns")
+	if len(addons) != 1 {
+		t.Fatalf("want 1 coredns addon, got %d", len(addons))
+	}
+	checks := map[string]string{
+		"addonName":                "coredns",
+		"clusterName":              "ops-cluster",
+		"resolveConflictsOnCreate": "OVERWRITE",
+		"resolveConflictsOnUpdate": "OVERWRITE",
+	}
+	for key, want := range checks {
+		if got := input(addons[0], key).StringValue(); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if !input(addons[0], "addonVersion").IsNull() {
+		t.Errorf("addonVersion is set, want unset (default for cluster version)")
+	}
+
+	raw := input(addons[0], "configurationValues").StringValue()
+	const wantJSON = `{"replicaCount":2,"nodeSelector":{"workload":"infrastructure"},"podDisruptionBudget":{"enabled":true,"maxUnavailable":1},"topologySpreadConstraints":[{"maxSkew":1,"topologyKey":"topology.kubernetes.io/zone","whenUnsatisfiable":"DoNotSchedule","labelSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]}`
+	var got, want map[string]any
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("configurationValues %q: %v", raw, err)
+	}
+	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("configurationValues = %s, want %s", raw, wantJSON)
 	}
 }
 
