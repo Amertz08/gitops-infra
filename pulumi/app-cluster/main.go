@@ -48,6 +48,7 @@ type clusterIam struct {
 	ref                         *pulumi.StackReference
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
 	lbcRoleArn, lbcRoleName     pulumi.StringOutput
+	externalSecretsRoleArn      pulumi.StringOutput
 }
 
 func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
@@ -58,11 +59,12 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 		return nil, err
 	}
 	return &clusterIam{
-		ref:            ref,
-		clusterRoleArn: stringOutput(ref, "clusterRoleArn"),
-		nodeRoleArn:    stringOutput(ref, "nodeRoleArn"),
-		lbcRoleArn:     stringOutput(ref, "lbcRoleArn"),
-		lbcRoleName:    stringOutput(ref, "lbcRoleName"),
+		ref:                    ref,
+		clusterRoleArn:         stringOutput(ref, "clusterRoleArn"),
+		nodeRoleArn:            stringOutput(ref, "nodeRoleArn"),
+		lbcRoleArn:             stringOutput(ref, "lbcRoleArn"),
+		lbcRoleName:            stringOutput(ref, "lbcRoleName"),
+		externalSecretsRoleArn: stringOutput(ref, "externalSecretsRoleArn"),
 	}, nil
 }
 
@@ -133,10 +135,11 @@ func deployApps(ctx *pulumi.Context) error {
 		InstanceType:     cfg.Require("eksInstanceType"),
 		NodeCount:        cfg.RequireInt("eksNodeCount"),
 		// The ops VPC: VPN clients arrive SNATed from it, and ops workloads reach apps clusters over the TGW.
-		ApiAllowedCidrs: pulumi.StringArray{opsCidr},
-		ClusterRoleArn:  iam.clusterRoleArn,
-		NodeRoleArn:     iam.nodeRoleArn,
-		ArgoCdRoleArn:   stringOutput(opsIamRef, "argocdCapabilityRoleArn"),
+		ApiAllowedCidrs:        pulumi.StringArray{opsCidr},
+		ClusterRoleArn:         iam.clusterRoleArn,
+		NodeRoleArn:            iam.nodeRoleArn,
+		ExternalSecretsRoleArn: iam.externalSecretsRoleArn,
+		ArgoCdRoleArn:          stringOutput(opsIamRef, "argocdCapabilityRoleArn"),
 	})
 	if err != nil {
 		return err

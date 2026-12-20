@@ -97,6 +97,7 @@ func iamOutputs() resource.PropertyMap {
 		"lbcRoleArn":              "arn:aws:iam::111122223333:role/ops-lbc-role",
 		"lbcRoleName":             "ops-lbc-role",
 		"argocdCapabilityRoleArn": opsCapabilityRoleArn,
+		"externalSecretsRoleArn":  "arn:aws:iam::111122223333:role/ops-external-secrets-role",
 	})
 }
 
@@ -307,7 +308,7 @@ func TestOpsEachClusterHasPublicAndInternalNlb(t *testing.T) {
 		t.Errorf("public NLB CIDRs = %v, want only 0.0.0.0/0", got)
 	}
 
-	pias := ofType(rs, podIdentityType)
+	pias := withPrefix(ofType(rs, podIdentityType), "ops-lbc-pod-identity")
 	if len(pias) != 1 {
 		t.Fatalf("want 1 pod identity association, got %d", len(pias))
 	}
@@ -405,6 +406,28 @@ func TestOpsArgoCdCapability(t *testing.T) {
 	}
 }
 
+func TestOpsExternalSecretsPodIdentity(t *testing.T) {
+	rs := runStack(t)
+	if n := len(ofType(rs, podIdentityType)); n != 2 {
+		t.Fatalf("want 2 pod identity associations, got %d", n)
+	}
+	pias := withPrefix(ofType(rs, podIdentityType), "ops-external-secrets-pod-identity")
+	if len(pias) != 1 {
+		t.Fatalf("want 1 external-secrets pod identity association, got %d", len(pias))
+	}
+	checks := map[string]string{
+		"namespace":      "external-secrets",
+		"serviceAccount": "external-secrets",
+		"roleArn":        "arn:aws:iam::111122223333:role/ops-external-secrets-role",
+		"clusterName":    "ops-cluster",
+	}
+	for key, want := range checks {
+		if got := input(pias[0], key).StringValue(); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
 func TestClusterUsesExternalIamRoles(t *testing.T) {
 	rs := runStack(t)
 
@@ -429,7 +452,7 @@ func TestClusterUsesExternalIamRoles(t *testing.T) {
 	if got := input(lbcPolicies[0], "role").StringValue(); got != "ops-lbc-role" {
 		t.Errorf("LBC policy role = %q, want ops-lbc-role", got)
 	}
-	pias := ofType(rs, podIdentityType)
+	pias := withPrefix(ofType(rs, podIdentityType), "ops-lbc-pod-identity")
 	if got := input(pias[0], "roleArn").StringValue(); got != "arn:aws:iam::111122223333:role/ops-lbc-role" {
 		t.Errorf("pod identity roleArn = %q", got)
 	}

@@ -35,6 +35,8 @@ type Args struct {
 	// ClusterRoleArn and NodeRoleArn are owned by the ops-cluster-iam project so they survive cluster destroy.
 	ClusterRoleArn pulumi.StringInput
 	NodeRoleArn    pulumi.StringInput
+	// ExternalSecretsRoleArn is this cluster's External Secrets role (from the ops-cluster-iam project), bound to external-secrets/external-secrets via Pod Identity.
+	ExternalSecretsRoleArn pulumi.StringInput
 }
 
 type Outputs struct {
@@ -143,6 +145,18 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		ResolveConflictsOnUpdate: pulumi.String("OVERWRITE"),
 		Tags:                     tags.Name(fmt.Sprintf("%s-pod-identity-agent", name)),
 	}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
+	if err != nil {
+		return nil, err
+	}
+
+	// External Secrets Operator authenticates through EKS Pod Identity.
+	_, err = awseks.NewPodIdentityAssociation(ctx, fmt.Sprintf("%s-external-secrets-pod-identity", name), &awseks.PodIdentityAssociationArgs{
+		ClusterName:    cluster.Name,
+		Namespace:      pulumi.String("external-secrets"),
+		ServiceAccount: pulumi.String("external-secrets"),
+		RoleArn:        args.ExternalSecretsRoleArn,
+		Tags:           tags.Name(fmt.Sprintf("%s-external-secrets-pod-identity", name)),
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}

@@ -4,3 +4,4 @@ config:
     tags:
       Environment: qa
       ManagedBy: Pulumi
+  app-cluster-iam:opsIamStackRef: Amertz08/ops-cluster-iam/ops

@@ -12,16 +12,30 @@ import (
 )
 
 type Args struct {
-	// Name is the EKS cluster name and the prefix for every resource created here.
+	// Name prefixes every resource created here; the EKS cluster is named "<Name>-cluster".
 	Name string
 }
 
 type Outputs struct {
-	ClusterRoleArn pulumi.StringOutput
-	NodeRoleArn    pulumi.StringOutput
-	LbcRoleArn     pulumi.StringOutput
-	LbcRoleName    pulumi.StringOutput
-	ArgoCdRoleArn  pulumi.StringOutput
+	ClusterRoleArn         pulumi.StringOutput
+	NodeRoleArn            pulumi.StringOutput
+	LbcRoleArn             pulumi.StringOutput
+	LbcRoleName            pulumi.StringOutput
+	ArgoCdRoleArn          pulumi.StringOutput
+	ExternalSecretsRoleArn pulumi.StringOutput
+}
+
+// ssmReadPolicy grants read-only access to the SSM parameters under /<clusterName>/.
+func ssmReadPolicy(clusterName string) (string, error) {
+	b, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect":   "Allow",
+			"Action":   []string{"ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"},
+			"Resource": fmt.Sprintf("arn:aws:ssm:*:*:parameter/%s/*", clusterName),
+		}},
+	})
+	return string(b), err
 }
 
 func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Outputs, error) {
@@ -136,11 +150,68 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	// The EKS cluster is named "<Name>-cluster" (eks.New in pulumi/ops-cluster); the SSM read scope follows it.
+	clusterName := fmt.Sprintf("%s-cluster", name)
+
+	esoDoc, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect":    "Allow",
+			"Principal": map[string]any{"Service": "pods.eks.amazonaws.com"},
+			"Action":    []string{"sts:AssumeRole", "sts:TagSession"},
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	esoRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-external-secrets-role", name), &iam.RoleArgs{
+		AssumeRolePolicy: pulumi.String(string(esoDoc)),
+		Tags:             tags.Name(fmt.Sprintf("%s-external-secrets-role", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	ssmDoc, err := ssmReadPolicy(clusterName)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = iam.NewRolePolicy(ctx, fmt.Sprintf("%s-external-secrets-ssm-read", name), &iam.RolePolicyArgs{
+		Role:   esoRole.ID(),
+		Policy: pulumi.String(ssmDoc),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	assumeAppsDoc, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect":   "Allow",
+			"Action":   []string{"sts:AssumeRole", "sts:TagSession"},
+			"Resource": "arn:aws:iam::*:role/*-apps-external-secrets-role-*",
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = iam.NewRolePolicy(ctx, fmt.Sprintf("%s-external-secrets-assume-apps", name), &iam.RolePolicyArgs{
+		Role:   esoRole.ID(),
+		Policy: pulumi.String(string(assumeAppsDoc)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Outputs{
-		ClusterRoleArn: clusterRole.Arn,
-		NodeRoleArn:    nodeRole.Arn,
-		LbcRoleArn:     lbcRole.Arn,
-		LbcRoleName:    lbcRole.Name,
-		ArgoCdRoleArn:  capRole.Arn,
+		ClusterRoleArn:         clusterRole.Arn,
+		NodeRoleArn:            nodeRole.Arn,
+		LbcRoleArn:             lbcRole.Arn,
+		LbcRoleName:            lbcRole.Name,
+		ArgoCdRoleArn:          capRole.Arn,
+		ExternalSecretsRoleArn: esoRole.Arn,
 	}, nil
 }

@@ -14,6 +14,7 @@ import (
 const (
 	roleType       = "aws:iam/role:Role"
 	attachmentType = "aws:iam/rolePolicyAttachment:RolePolicyAttachment"
+	rolePolicyType = "aws:iam/rolePolicy:RolePolicy"
 )
 
 type recordingMocks struct {
@@ -78,6 +79,7 @@ func TestOpsClusterRoles(t *testing.T) {
 		"ops-node-role":              "ec2.amazonaws.com",
 		"ops-lbc-role":               "pods.eks.amazonaws.com",
 		"ops-argocd-capability-role": "capabilities.eks.amazonaws.com",
+		"ops-external-secrets-role":  "pods.eks.amazonaws.com",
 	}
 	roles := ofType(rs, roleType)
 	if len(roles) != len(wantPrincipals) {
@@ -107,5 +109,72 @@ func TestOpsClusterRoles(t *testing.T) {
 	}
 	if strings.Join(policies, "\n") != strings.Join(want, "\n") {
 		t.Errorf("policy attachments = %v, want %v", policies, want)
+	}
+}
+
+// policyStatement returns the sorted actions and the resource of a single-statement inline policy.
+func policyStatement(t *testing.T, r pulumi.MockResourceArgs) ([]string, string) {
+	t.Helper()
+	doc := r.Inputs[resource.PropertyKey("policy")].StringValue()
+	var parsed struct {
+		Statement []struct {
+			Action   []string `json:"Action"`
+			Resource string   `json:"Resource"`
+		} `json:"Statement"`
+	}
+	if err := json.Unmarshal([]byte(doc), &parsed); err != nil {
+		t.Fatalf("%s: bad policy: %v", r.Name, err)
+	}
+	if len(parsed.Statement) != 1 {
+		t.Fatalf("%s: want 1 statement, got %d", r.Name, len(parsed.Statement))
+	}
+	actions := append([]string(nil), parsed.Statement[0].Action...)
+	sort.Strings(actions)
+	return actions, parsed.Statement[0].Resource
+}
+
+func TestOpsExternalSecretsPolicies(t *testing.T) {
+	rs := runOps(t)
+
+	policies := map[string]pulumi.MockResourceArgs{}
+	for _, r := range ofType(rs, rolePolicyType) {
+		policies[r.Name] = r
+	}
+	if len(policies) != 2 {
+		t.Fatalf("want 2 inline role policies, got %d", len(policies))
+	}
+
+	cases := []struct {
+		name     string
+		resource string
+		actions  []string
+	}{
+		{
+			name:     "ops-external-secrets-ssm-read",
+			resource: "arn:aws:ssm:*:*:parameter/ops-cluster/*",
+			actions:  []string{"ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"},
+		},
+		{
+			name:     "ops-external-secrets-assume-apps",
+			resource: "arn:aws:iam::*:role/*-apps-external-secrets-role-*",
+			actions:  []string{"sts:AssumeRole", "sts:TagSession"},
+		},
+	}
+	for _, c := range cases {
+		r, ok := policies[c.name]
+		if !ok {
+			t.Errorf("missing role policy %q", c.name)
+			continue
+		}
+		actions, gotRes := policyStatement(t, r)
+		if gotRes != c.resource {
+			t.Errorf("%s resource = %q, want %q", c.name, gotRes, c.resource)
+		}
+		if strings.Join(actions, ",") != strings.Join(c.actions, ",") {
+			t.Errorf("%s actions = %v, want %v", c.name, actions, c.actions)
+		}
+		if got := r.Inputs[resource.PropertyKey("role")].StringValue(); got != "ops-external-secrets-role_id" {
+			t.Errorf("%s role = %q, want ops-external-secrets-role_id", c.name, got)
+		}
 	}
 }

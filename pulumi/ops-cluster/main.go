@@ -46,6 +46,7 @@ type clusterIam struct {
 	ref                         *pulumi.StackReference
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
 	lbcRoleArn, lbcRoleName     pulumi.StringOutput
+	externalSecretsRoleArn      pulumi.StringOutput
 }
 
 func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
@@ -56,11 +57,12 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 		return nil, err
 	}
 	return &clusterIam{
-		ref:            ref,
-		clusterRoleArn: stringOutput(ref, "clusterRoleArn"),
-		nodeRoleArn:    stringOutput(ref, "nodeRoleArn"),
-		lbcRoleArn:     stringOutput(ref, "lbcRoleArn"),
-		lbcRoleName:    stringOutput(ref, "lbcRoleName"),
+		ref:                    ref,
+		clusterRoleArn:         stringOutput(ref, "clusterRoleArn"),
+		nodeRoleArn:            stringOutput(ref, "nodeRoleArn"),
+		lbcRoleArn:             stringOutput(ref, "lbcRoleArn"),
+		lbcRoleName:            stringOutput(ref, "lbcRoleName"),
+		externalSecretsRoleArn: stringOutput(ref, "externalSecretsRoleArn"),
 	}, nil
 }
 
@@ -124,14 +126,15 @@ func deployOps(ctx *pulumi.Context) error {
 	}
 
 	eksOut, err := eks.New(ctx, eks.Args{
-		Name:             "ops",
-		VpcId:            net.vpcId,
-		PrivateSubnetIds: net.privateSubnetIds,
-		InstanceType:     cfg.Require("eksInstanceType"),
-		NodeCount:        cfg.RequireInt("eksNodeCount"),
-		ApiAllowedCidrs:  pulumi.StringArray{net.vpcCidr},
-		ClusterRoleArn:   iam.clusterRoleArn,
-		NodeRoleArn:      iam.nodeRoleArn,
+		Name:                   "ops",
+		VpcId:                  net.vpcId,
+		PrivateSubnetIds:       net.privateSubnetIds,
+		InstanceType:           cfg.Require("eksInstanceType"),
+		NodeCount:              cfg.RequireInt("eksNodeCount"),
+		ApiAllowedCidrs:        pulumi.StringArray{net.vpcCidr},
+		ClusterRoleArn:         iam.clusterRoleArn,
+		NodeRoleArn:            iam.nodeRoleArn,
+		ExternalSecretsRoleArn: iam.externalSecretsRoleArn,
 		ArgoCd: eks.ArgoCdArgs{
 			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),
 			IdcRegion:      cfg.Require("argocdIdcRegion"),

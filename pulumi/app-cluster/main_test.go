@@ -92,10 +92,11 @@ func networkingOutputs(stack, octet string) resource.PropertyMap {
 func iamOutputs(stack string) resource.PropertyMap {
 	name := stack + "-apps"
 	return resource.NewPropertyMapFromMap(map[string]interface{}{
-		"clusterRoleArn": "arn:aws:iam::111122223333:role/" + name + "-cluster-role",
-		"nodeRoleArn":    "arn:aws:iam::111122223333:role/" + name + "-node-role",
-		"lbcRoleArn":     "arn:aws:iam::111122223333:role/" + name + "-lbc-role",
-		"lbcRoleName":    name + "-lbc-role",
+		"clusterRoleArn":         "arn:aws:iam::111122223333:role/" + name + "-cluster-role",
+		"nodeRoleArn":            "arn:aws:iam::111122223333:role/" + name + "-node-role",
+		"lbcRoleArn":             "arn:aws:iam::111122223333:role/" + name + "-lbc-role",
+		"lbcRoleName":            name + "-lbc-role",
+		"externalSecretsRoleArn": "arn:aws:iam::111122223333:role/" + name + "-external-secrets-role",
 	})
 }
 
@@ -355,7 +356,7 @@ func TestEachClusterHasPublicAndInternalNlb(t *testing.T) {
 				t.Errorf("public NLB CIDRs = %v, want only 0.0.0.0/0", got)
 			}
 
-			pias := ofType(rs, podIdentityType)
+			pias := withPrefix(ofType(rs, podIdentityType), tc.name+"-lbc-pod-identity")
 			if len(pias) != 1 {
 				t.Fatalf("want 1 pod identity association, got %d", len(pias))
 			}
@@ -398,6 +399,35 @@ func TestAppsClustersGrantArgoCdAccess(t *testing.T) {
 	}
 }
 
+func TestAppExternalSecretsPodIdentity(t *testing.T) {
+	for _, tc := range []struct{ stack, name string }{
+		{"qa", "qa-apps"},
+		{"prod", "prod-apps"},
+	} {
+		t.Run(tc.stack, func(t *testing.T) {
+			rs := runStack(t, tc.stack)
+			if n := len(ofType(rs, podIdentityType)); n != 2 {
+				t.Fatalf("want 2 pod identity associations, got %d", n)
+			}
+			pias := withPrefix(ofType(rs, podIdentityType), tc.name+"-external-secrets-pod-identity")
+			if len(pias) != 1 {
+				t.Fatalf("want 1 external-secrets pod identity association, got %d", len(pias))
+			}
+			checks := map[string]string{
+				"namespace":      "external-secrets",
+				"serviceAccount": "external-secrets",
+				"roleArn":        "arn:aws:iam::111122223333:role/" + tc.name + "-external-secrets-role",
+				"clusterName":    tc.name + "-cluster",
+			}
+			for key, want := range checks {
+				if got := input(pias[0], key).StringValue(); got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestClustersUseExternalIamRoles(t *testing.T) {
 	cases := []struct {
 		stack, name string
@@ -430,7 +460,7 @@ func TestClustersUseExternalIamRoles(t *testing.T) {
 			if got := input(lbcPolicies[0], "role").StringValue(); got != tc.name+"-lbc-role" {
 				t.Errorf("LBC policy role = %q, want %q", got, tc.name+"-lbc-role")
 			}
-			pias := ofType(rs, podIdentityType)
+			pias := withPrefix(ofType(rs, podIdentityType), tc.name+"-lbc-pod-identity")
 			if got := input(pias[0], "roleArn").StringValue(); got != "arn:aws:iam::111122223333:role/"+tc.name+"-lbc-role" {
 				t.Errorf("pod identity roleArn = %q", got)
 			}
