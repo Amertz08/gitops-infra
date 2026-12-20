@@ -30,9 +30,6 @@ spec:
         - repoURL: https://github.com/Amertz08/gitops-infra.git
           targetRevision: main
           path: ops-cluster/external-secrets/stores
-        - repoURL: https://github.com/Amertz08/gitops-infra.git
-          targetRevision: main
-          path: ops-cluster/external-secrets/clusters
       destination:
         name: '{{.name}}'
         namespace: external-secrets
