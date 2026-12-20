@@ -151,6 +151,18 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	// cert-manager community add-on (controller, cainjector and webhook need nodes).
+	_, err = awseks.NewAddon(ctx, fmt.Sprintf("%s-cert-manager", name), &awseks.AddonArgs{
+		ClusterName:              cluster.Name,
+		AddonName:                pulumi.String("cert-manager"),
+		ResolveConflictsOnCreate: pulumi.String("OVERWRITE"),
+		ResolveConflictsOnUpdate: pulumi.String("OVERWRITE"),
+		Tags:                     tags.Name(fmt.Sprintf("%s-cert-manager", name)),
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
+	if err != nil {
+		return nil, err
+	}
+
 	// External Secrets Operator authenticates through EKS Pod Identity.
 	_, err = awseks.NewPodIdentityAssociation(ctx, fmt.Sprintf("%s-external-secrets-pod-identity", name), &awseks.PodIdentityAssociationArgs{
 		ClusterName:    cluster.Name,

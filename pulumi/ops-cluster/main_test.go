@@ -210,11 +210,15 @@ func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 	}
 
 	addons := ofType(rs, addonType)
-	if len(addons) != 1 {
-		t.Fatalf("want 1 addon, got %d", len(addons))
+	if len(addons) != 2 {
+		t.Fatalf("want 2 addons, got %d", len(addons))
 	}
-	if got := input(addons[0], "addonName").StringValue(); got != "eks-pod-identity-agent" {
-		t.Errorf("addonName = %q, want eks-pod-identity-agent", got)
+	addonNames := map[string]bool{}
+	for _, a := range addons {
+		addonNames[input(a, "addonName").StringValue()] = true
+	}
+	if !sameSet(addonNames, "eks-pod-identity-agent", "cert-manager") {
+		t.Errorf("addon names = %v, want eks-pod-identity-agent and cert-manager", addonNames)
 	}
 
 	rules := withPrefix(ofType(rs, sgIngressType), "ops-api-ingress-")
@@ -488,6 +492,28 @@ func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 		if got := input(pias[0], key).StringValue(); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestOpsCertManagerAddon(t *testing.T) {
+	rs := runStack(t)
+	addons := withPrefix(ofType(rs, addonType), "ops-cert-manager")
+	if len(addons) != 1 {
+		t.Fatalf("want 1 cert-manager addon, got %d", len(addons))
+	}
+	checks := map[string]string{
+		"addonName":                "cert-manager",
+		"clusterName":              "ops-cluster",
+		"resolveConflictsOnCreate": "OVERWRITE",
+		"resolveConflictsOnUpdate": "OVERWRITE",
+	}
+	for key, want := range checks {
+		if got := input(addons[0], key).StringValue(); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if !input(addons[0], "addonVersion").IsNull() {
+		t.Errorf("addonVersion is set, want unset (default for cluster version)")
 	}
 }
 
