@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/adammertz/gitops-infra/pulumi/clusters/pkg/tags"
+	"github.com/adammertz/gitops-infra/pulumi/app-cluster/pkg/tags"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	awseks "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/eks"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"

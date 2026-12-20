@@ -22,6 +22,7 @@ const (
 	listenerType          = "aws:lb/listener:Listener"
 	podIdentityType       = "aws:eks/podIdentityAssociation:PodIdentityAssociation"
 	iamRoleType           = "aws:iam/role:Role"
+	stackRefType          = "pulumi:pulumi:StackReference"
 
 	opsCapabilityRoleArn = "arn:aws:iam::111122223333:role/ops-argocd-capability-role"
 	clusterAdminPolicy   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
@@ -39,9 +40,9 @@ func (m *recordingMocks) NewResource(args pulumi.MockResourceArgs) (string, reso
 	m.mu.Unlock()
 	outs := args.Inputs.Copy()
 	switch args.TypeToken {
-	case "pulumi:pulumi:StackReference":
+	case stackRefType:
 		outs = resource.PropertyMap{"outputs": resource.NewObjectProperty(m.stackOutputs[args.Name])}
-	case "aws:eks/cluster:Cluster":
+	case clusterType:
 		outs["arn"] = resource.NewStringProperty("arn:aws:eks:us-east-1:111122223333:cluster/" + outs["name"].StringValue())
 		outs["endpoint"] = resource.NewStringProperty("https://example.eks")
 		outs["certificateAuthority"] = resource.NewObjectProperty(resource.PropertyMap{
@@ -66,50 +67,35 @@ func (m *recordingMocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, e
 
 func stackConfig(stack string) map[string]string {
 	return map[string]string{
-		"aws:region":                    "us-east-1",
-		"clusters:eksInstanceType":      "m5.large",
-		"clusters:eksNodeCount":         "2",
-		"clusters:networkingStackRef":   "org/networking/" + stack,
-		"clusters:iamStackRef":          "org/iam/" + stack,
-		"clusters:opsIamStackRef":       "org/ops-iam/ops",
-		"clusters:argocdIdcInstanceArn": "arn:aws:sso:::instance/ssoins-72232d93522832a8",
-		"clusters:argocdIdcRegion":      "us-east-1",
-		"clusters:argocdAdminGroupId":   "d4980448-70e1-70f7-be68-c0ba71b75f2f",
+		"aws:region":                     "us-east-1",
+		"app-cluster:eksInstanceType":    "m5.large",
+		"app-cluster:eksNodeCount":       "2",
+		"app-cluster:networkingStackRef": "org/networking/" + stack,
+		"app-cluster:iamStackRef":        "org/app-cluster-iam/" + stack,
+		"app-cluster:opsIamStackRef":     "org/ops-cluster-iam/ops",
 	}
 }
 
 // networkingOutputs mirrors what the networking stack of the same environment exports.
 func networkingOutputs(stack, octet string) resource.PropertyMap {
-	outs := map[string]interface{}{
+	return resource.NewPropertyMapFromMap(map[string]interface{}{
 		"vpcId":            stack + "-vpc_id",
 		"vpcCidr":          "10." + octet + ".0.0/16",
 		"publicSubnetIds":  []string{stack + "-public-subnet-0_id", stack + "-public-subnet-1_id"},
 		"privateSubnetIds": []string{stack + "-private-subnet-0_id", stack + "-private-subnet-1_id"},
-	}
-	if stack == "ops" {
-		outs["spokeVpcCidrs"] = []string{"10.1.0.0/16", "10.2.0.0/16"}
-	} else {
-		outs["opsVpcCidr"] = "10.0.0.0/16"
-	}
-	return resource.NewPropertyMapFromMap(outs)
+		"opsVpcCidr":       "10.0.0.0/16",
+	})
 }
 
-// iamOutputs mirrors what the cluster IAM stack of the same environment exports.
+// iamOutputs mirrors what the app-cluster-iam stack of the same environment exports.
 func iamOutputs(stack string) resource.PropertyMap {
 	name := stack + "-apps"
-	if stack == "ops" {
-		name = "ops"
-	}
-	outs := map[string]interface{}{
+	return resource.NewPropertyMapFromMap(map[string]interface{}{
 		"clusterRoleArn": "arn:aws:iam::111122223333:role/" + name + "-cluster-role",
 		"nodeRoleArn":    "arn:aws:iam::111122223333:role/" + name + "-node-role",
 		"lbcRoleArn":     "arn:aws:iam::111122223333:role/" + name + "-lbc-role",
 		"lbcRoleName":    name + "-lbc-role",
-	}
-	if stack == "ops" {
-		outs["argocdCapabilityRoleArn"] = opsCapabilityRoleArn
-	}
-	return resource.NewPropertyMapFromMap(outs)
+	})
 }
 
 func objectOf(t *testing.T, v resource.PropertyValue) resource.PropertyMap {
@@ -122,7 +108,7 @@ func objectOf(t *testing.T, v resource.PropertyValue) resource.PropertyMap {
 
 func runStack(t *testing.T, stack string) []pulumi.MockResourceArgs {
 	t.Helper()
-	octet := map[string]string{"ops": "0", "qa": "1", "prod": "2"}[stack]
+	octet := map[string]string{"qa": "1", "prod": "2"}[stack]
 	raw, err := json.Marshal(stackConfig(stack))
 	if err != nil {
 		t.Fatal(err)
@@ -135,11 +121,7 @@ func runStack(t *testing.T, stack string) []pulumi.MockResourceArgs {
 			"argocdCapabilityRoleArn": opsCapabilityRoleArn,
 		}),
 	}}
-	program := deployOps
-	if stack != "ops" {
-		program = deployApps
-	}
-	if err := pulumi.RunErr(program, pulumi.WithMocks("clusters", stack, m)); err != nil {
+	if err := pulumi.RunErr(program, pulumi.WithMocks("app-cluster", stack, m)); err != nil {
 		t.Fatalf("%s stack: %v", stack, err)
 	}
 	return m.resources
@@ -159,14 +141,42 @@ func input(r pulumi.MockResourceArgs, key string) resource.PropertyValue {
 	return r.Inputs[resource.PropertyKey(key)]
 }
 
+func withPrefix(rs []pulumi.MockResourceArgs, prefix string) []pulumi.MockResourceArgs {
+	var out []pulumi.MockResourceArgs
+	for _, r := range rs {
+		if strings.HasPrefix(r.Name, prefix) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func cidrSet(rs []pulumi.MockResourceArgs) map[string]bool {
+	out := map[string]bool{}
+	for _, r := range rs {
+		out[input(r, "cidrIpv4").StringValue()] = true
+	}
+	return out
+}
+
+func sameSet(got map[string]bool, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for _, w := range want {
+		if !got[w] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 	cases := []struct {
-		stack      string
-		name, role string
+		stack, name string
 	}{
-		{"ops", "ops", "ops"},
-		{"qa", "qa-apps", "apps"},
-		{"prod", "prod-apps", "apps"},
+		{"qa", "qa-apps"},
+		{"prod", "prod-apps"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.stack, func(t *testing.T) {
@@ -179,8 +189,8 @@ func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 			if got := input(clusters[0], "name").StringValue(); got != tc.name {
 				t.Errorf("cluster name = %q, want %q", got, tc.name)
 			}
-			if got := objectOf(t, input(clusters[0], "tags"))["ClusterRole"].StringValue(); got != tc.role {
-				t.Errorf("ClusterRole tag = %q, want %q", got, tc.role)
+			if got := objectOf(t, input(clusters[0], "tags"))["ClusterRole"].StringValue(); got != "apps" {
+				t.Errorf("ClusterRole tag = %q, want apps", got)
 			}
 			vpcCfg := objectOf(t, input(clusters[0], "vpcConfig"))
 			if vpcCfg["endpointPublicAccess"].BoolValue() {
@@ -216,42 +226,11 @@ func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 	}
 }
 
-func withPrefix(rs []pulumi.MockResourceArgs, prefix string) []pulumi.MockResourceArgs {
-	var out []pulumi.MockResourceArgs
-	for _, r := range rs {
-		if strings.HasPrefix(r.Name, prefix) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func cidrSet(rs []pulumi.MockResourceArgs) map[string]bool {
-	out := map[string]bool{}
-	for _, r := range rs {
-		out[input(r, "cidrIpv4").StringValue()] = true
-	}
-	return out
-}
-
-func sameSet(got map[string]bool, want ...string) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for _, w := range want {
-		if !got[w] {
-			return false
-		}
-	}
-	return true
-}
-
 func TestEachClusterHasPublicAndInternalNlb(t *testing.T) {
 	cases := []struct {
 		stack, name   string
 		internalCidrs []string
 	}{
-		{"ops", "ops", []string{"10.0.0.0/16", "10.1.0.0/16", "10.2.0.0/16"}},
 		{"qa", "qa-apps", []string{"10.1.0.0/16", "10.0.0.0/16"}},
 		{"prod", "prod-apps", []string{"10.2.0.0/16", "10.0.0.0/16"}},
 	}
@@ -362,73 +341,6 @@ func TestEachClusterHasPublicAndInternalNlb(t *testing.T) {
 	}
 }
 
-func TestOpsArgoCdCapability(t *testing.T) {
-	rs := runStack(t, "ops")
-
-	caps := ofType(rs, capabilityType)
-	if len(caps) != 1 {
-		t.Fatalf("want 1 capability, got %d", len(caps))
-	}
-	c := caps[0]
-	if got := input(c, "type").StringValue(); got != "ARGOCD" {
-		t.Errorf("type = %q, want ARGOCD", got)
-	}
-	if got := input(c, "capabilityName").StringValue(); got != "argocd" {
-		t.Errorf("capabilityName = %q, want argocd", got)
-	}
-	if got := input(c, "roleArn").StringValue(); got != opsCapabilityRoleArn {
-		t.Errorf("roleArn = %q, want %q", got, opsCapabilityRoleArn)
-	}
-	if got := input(c, "deletePropagationPolicy").StringValue(); got != "RETAIN" {
-		t.Errorf("deletePropagationPolicy = %q, want RETAIN", got)
-	}
-
-	argo := objectOf(t, objectOf(t, input(c, "configuration"))["argoCd"])
-	if got := argo["namespace"].StringValue(); got != "argocd" {
-		t.Errorf("namespace = %q, want argocd", got)
-	}
-	idc := objectOf(t, argo["awsIdc"])
-	if got := idc["idcInstanceArn"].StringValue(); got != "arn:aws:sso:::instance/ssoins-72232d93522832a8" {
-		t.Errorf("idcInstanceArn = %q", got)
-	}
-	mappings := argo["rbacRoleMappings"].ArrayValue()
-	if len(mappings) != 1 {
-		t.Fatalf("want 1 rbac mapping, got %d", len(mappings))
-	}
-	m := objectOf(t, mappings[0])
-	if got := m["role"].StringValue(); got != "ADMIN" {
-		t.Errorf("role = %q, want ADMIN", got)
-	}
-	ids := m["identities"].ArrayValue()
-	if len(ids) != 1 {
-		t.Fatalf("want 1 identity, got %d", len(ids))
-	}
-	id := objectOf(t, ids[0])
-	if got := id["id"].StringValue(); got != "d4980448-70e1-70f7-be68-c0ba71b75f2f" {
-		t.Errorf("identity id = %q", got)
-	}
-	if got := id["type"].StringValue(); got != "SSO_GROUP" {
-		t.Errorf("identity type = %q, want SSO_GROUP", got)
-	}
-
-	assocs := ofType(rs, accessPolicyAssocType)
-	if len(assocs) != 1 {
-		t.Fatalf("want 1 access policy association, got %d", len(assocs))
-	}
-	if got := input(assocs[0], "policyArn").StringValue(); got != clusterAdminPolicy {
-		t.Errorf("policyArn = %q, want %q", got, clusterAdminPolicy)
-	}
-	if got := objectOf(t, input(assocs[0], "accessScope"))["type"].StringValue(); got != "cluster" {
-		t.Errorf("accessScope.type = %q, want cluster", got)
-	}
-	if n := len(ofType(rs, accessEntryType)); n != 0 {
-		t.Errorf("access entries = %d, want 0", n)
-	}
-	if got := input(assocs[0], "principalArn").StringValue(); got != opsCapabilityRoleArn {
-		t.Errorf("association principalArn = %q, want %q", got, opsCapabilityRoleArn)
-	}
-}
-
 func TestAppsClustersGrantArgoCdAccess(t *testing.T) {
 	for _, stack := range []string{"qa", "prod"} {
 		t.Run(stack, func(t *testing.T) {
@@ -462,7 +374,6 @@ func TestClustersUseExternalIamRoles(t *testing.T) {
 	cases := []struct {
 		stack, name string
 	}{
-		{"ops", "ops"},
 		{"qa", "qa-apps"},
 		{"prod", "prod-apps"},
 	}
@@ -496,6 +407,34 @@ func TestClustersUseExternalIamRoles(t *testing.T) {
 				t.Errorf("pod identity roleArn = %q", got)
 			}
 		})
+	}
+}
+
+func TestAppStackReferencesNoOpsCluster(t *testing.T) {
+	for _, stack := range []string{"qa", "prod"} {
+		t.Run(stack, func(t *testing.T) {
+			rs := runStack(t, stack)
+
+			var refs []string
+			for _, r := range ofType(rs, stackRefType) {
+				refs = append(refs, r.Name)
+			}
+			if len(refs) != 3 || !sameSet(map[string]bool{"networking-stack": true, "iam-stack": true, "ops-iam-stack": true}, refs...) {
+				t.Errorf("stack references = %v, want exactly networking-stack, iam-stack, ops-iam-stack", refs)
+			}
+		})
+	}
+}
+
+func TestRejectsOpsStack(t *testing.T) {
+	raw, err := json.Marshal(map[string]string{"aws:region": "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PULUMI_CONFIG", string(raw))
+	err = pulumi.RunErr(program, pulumi.WithMocks("app-cluster", "ops", &recordingMocks{}))
+	if err == nil || !strings.Contains(err.Error(), "unknown stack: ops") {
+		t.Errorf("err = %v, want unknown stack: ops", err)
 	}
 }
 

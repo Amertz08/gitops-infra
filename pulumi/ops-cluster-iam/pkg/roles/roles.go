@@ -1,5 +1,5 @@
-// Package roles creates the IAM roles of an EKS cluster. They live outside the clusters
-// project so that destroying and recreating the cluster keeps their ARNs stable.
+// Package roles creates the IAM roles of an EKS cluster. They live outside the ops-cluster
+// and app-cluster projects so that destroying and recreating the cluster keeps their ARNs stable.
 package roles
 
 import (

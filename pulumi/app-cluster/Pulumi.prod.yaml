@@ -1,0 +1,11 @@
+config:
+  aws:region: us-east-1
+  aws:defaultTags:
+    tags:
+      Environment: prod
+      ManagedBy: Pulumi
+  app-cluster:networkingStackRef: Amertz08/networking/prod
+  app-cluster:opsIamStackRef: Amertz08/ops-cluster-iam/ops
+  app-cluster:iamStackRef: Amertz08/app-cluster-iam/prod
+  app-cluster:eksInstanceType: m5.large
+  app-cluster:eksNodeCount: 2

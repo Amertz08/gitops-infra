@@ -9,7 +9,8 @@ GitOps infrastructure repository.
 | `pulumi/networking/` | Pulumi Go IaC — VPCs, Transit Gateway, Client VPN |
 | `pulumi/ops-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the ops cluster, plus the Argo CD capability role |
 | `pulumi/app-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the qa-apps and prod-apps clusters |
-| `pulumi/clusters/` | Pulumi Go IaC — EKS clusters (ops, qa-apps, prod-apps) and their NLBs |
+| `pulumi/ops-cluster/` | Pulumi Go IaC — EKS ops cluster and its NLBs |
+| `pulumi/app-cluster/` | Pulumi Go IaC — EKS qa-apps and prod-apps clusters and their NLBs |
 | `apps/` | Team application workloads |
 | `.claude/skills/` | Claude Code skills for this repo |
 
@@ -85,7 +86,7 @@ images:
 
 ## Provisioning AWS infrastructure
 
-The underlying network (VPCs, Transit Gateway, Client VPN) is managed by the Pulumi project in `pulumi/networking/`. The cluster IAM roles live in `pulumi/ops-cluster-iam/` and `pulumi/app-cluster-iam/`, and the EKS clusters in `pulumi/clusters/`. Run networking, then both IAM projects, then clusters, before the cluster bootstrap steps below.
+The underlying network (VPCs, Transit Gateway, Client VPN) is managed by the Pulumi project in `pulumi/networking/`. The cluster IAM roles live in `pulumi/ops-cluster-iam/` and `pulumi/app-cluster-iam/`, and the EKS clusters in `pulumi/ops-cluster/` and `pulumi/app-cluster/`. Run networking, then both IAM projects, then both cluster projects, before the cluster bootstrap steps below.
 
 Three stacks — `ops`, `qa`, `prod` — must be deployed in order:
 
@@ -117,19 +118,20 @@ pulumi stack output vpnClientConfig --show-secrets > ~/.config/vpn/gitops-ops.ov
 
 ### Clusters
 
-The cluster IAM roles deploy from `pulumi/ops-cluster-iam/` (`ops`) and `pulumi/app-cluster-iam/` (`qa`, `prod`) after networking and before clusters. They are separate from the clusters stacks so the EKS clusters can be destroyed and recreated without deleting the roles they reference. Update `clusters:iamStackRef` and `clusters:networkingStackRef` in `pulumi/clusters/Pulumi.<stack>.yaml` to your Pulumi org (`clusters:opsIamStackRef` on `qa` and `prod`).
+The cluster IAM roles deploy from `pulumi/ops-cluster-iam/` (`ops`) and `pulumi/app-cluster-iam/` (`qa`, `prod`) after networking and before the cluster projects. They are separate from the cluster stacks so the EKS clusters can be destroyed and recreated without deleting the roles they reference. Update `ops-cluster:networkingStackRef` and `ops-cluster:iamStackRef` in `pulumi/ops-cluster/Pulumi.ops.yaml`, and `app-cluster:networkingStackRef`, `app-cluster:iamStackRef` and `app-cluster:opsIamStackRef` in `pulumi/app-cluster/Pulumi.<stack>.yaml`, to your Pulumi org.
 
 ```bash
 cd pulumi/ops-cluster-iam  && pulumi stack select ops  && pulumi up
 cd pulumi/app-cluster-iam  && pulumi stack select qa   && pulumi up
 cd pulumi/app-cluster-iam  && pulumi stack select prod && pulumi up
-cd pulumi/clusters
-pulumi stack select ops  && pulumi up
+cd pulumi/ops-cluster
+pulumi stack select ops && pulumi up
+cd pulumi/app-cluster
 pulumi stack select qa   && pulumi up
 pulumi stack select prod && pulumi up
 ```
 
-Teardown: run `pulumi destroy` on `prod` and `qa` before `ops`, because the apps clusters grant the ops Argo CD role access. Destroying a clusters stack leaves its IAM roles in place; destroy an IAM stack only after its clusters are gone.
+Teardown: run `pulumi destroy` on `prod` and `qa` (in `pulumi/app-cluster/`) before `ops` (in `pulumi/ops-cluster/`), because the apps clusters grant the ops Argo CD role access. Destroying a cluster stack leaves its IAM roles in place; destroy an IAM stack only after its clusters are gone.
 
 | Stack | VPC CIDR | EKS cluster | Notes |
 |-------|----------|-------------|-------|
@@ -137,12 +139,12 @@ Teardown: run `pulumi destroy` on `prod` and `qa` before `ops`, because the apps
 | qa | 10.1.0.0/16 | `qa-apps` (apps role: team workloads) | attaches to TGW |
 | prod | 10.2.0.0/16 | `prod-apps` (apps role: team workloads) | attaches to TGW |
 
-Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy); target group ARNs are stack outputs for TargetGroupBinding. The NLBs belong to the clusters stack, so their DNS names and target group ARNs change when a cluster is recreated.
+Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy); target group ARNs are stack outputs for TargetGroupBinding. The NLBs belong to the cluster stacks, so their DNS names and target group ARNs change when a cluster is recreated.
 
-Retrieve the ops cluster kubeconfig after the ops clusters stack deploys:
+Retrieve the ops cluster kubeconfig after the ops cluster stack deploys:
 
 ```bash
-cd pulumi/clusters
+cd pulumi/ops-cluster
 pulumi stack select ops
 pulumi stack output kubeconfig --show-secrets > ~/.kube/ops-config
 export KUBECONFIG=~/.kube/ops-config
@@ -155,18 +157,18 @@ Spoke clusters (qa, prod) only allow the API on 443 from the ops VPC CIDR (10.0.
 Argo CD is the AWS-managed EKS capability on the ops cluster, signed in through IAM Identity Center. Clusters are registered by EKS ARN, and applications target them by name. Only the ops stack's private API is reachable, so connect the Client VPN first.
 
 ```bash
-cd pulumi/clusters
+cd pulumi/ops-cluster
 
 # 1. Point kubectl at the ops cluster
 pulumi stack output kubeconfig --show-secrets --stack ops > ~/.kube/ops-config
 export KUBECONFIG=~/.kube/ops-config
 
 # 2. Register the clusters (ops is local, qa and prod are remote)
-for c in ops:in-cluster qa:qa-apps prod:prod-apps; do
-  stack=${c%%:*}; name=${c#*:}
+for c in ops:ops-cluster:in-cluster qa:app-cluster:qa-apps prod:app-cluster:prod-apps; do
+  IFS=: read -r stack project name <<<"$c"
   kubectl -n argocd create secret generic "$name" \
     --from-literal=name="$name" \
-    --from-literal=server="$(pulumi stack output clusterArn --stack "$stack")" \
+    --from-literal=server="$(pulumi -C "../$project" stack output clusterArn --stack "$stack")" \
     --from-literal=project=default
   kubectl -n argocd label secret "$name" argocd.argoproj.io/secret-type=cluster
 done
@@ -177,6 +179,6 @@ done
 The URL is hosted by AWS. Get it from the ops stack and sign in through IAM Identity Center. Members of the admin group get the ADMIN role.
 
 ```bash
-cd pulumi/clusters
+cd pulumi/ops-cluster
 pulumi stack output argocdServerUrl --stack ops
 ```
