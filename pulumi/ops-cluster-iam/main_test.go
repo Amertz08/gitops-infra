@@ -79,6 +79,9 @@ func TestOpsClusterRoles(t *testing.T) {
 		"ops-node-role":              "ec2.amazonaws.com",
 		"ops-argocd-capability-role": "capabilities.eks.amazonaws.com",
 		"ops-external-secrets-role":  "pods.eks.amazonaws.com",
+
+		"ops-karpenter-controller-role": "pods.eks.amazonaws.com",
+		"ops-karpenter-node-role":       "ec2.amazonaws.com",
 	}
 	roles := ofType(rs, roleType)
 	if len(roles) != len(wantPrincipals) {
@@ -102,6 +105,10 @@ func TestOpsClusterRoles(t *testing.T) {
 	sort.Strings(policies)
 	want := []string{
 		"ops-cluster-policy=arn:aws:iam::aws:policy/AmazonEKSClusterPolicy",
+		"ops-karpenter-node-policy-0=arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+		"ops-karpenter-node-policy-1=arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+		"ops-karpenter-node-policy-2=arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+		"ops-karpenter-node-policy-3=arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
 		"ops-node-policy-0=arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
 		"ops-node-policy-1=arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
 		"ops-node-policy-2=arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly",
@@ -137,7 +144,9 @@ func TestOpsExternalSecretsPolicies(t *testing.T) {
 
 	policies := map[string]pulumi.MockResourceArgs{}
 	for _, r := range ofType(rs, rolePolicyType) {
-		policies[r.Name] = r
+		if strings.HasPrefix(r.Name, "ops-external-secrets-") {
+			policies[r.Name] = r
+		}
 	}
 	if len(policies) != 2 {
 		t.Fatalf("want 2 inline role policies, got %d", len(policies))
@@ -175,5 +184,92 @@ func TestOpsExternalSecretsPolicies(t *testing.T) {
 		if got := r.Inputs[resource.PropertyKey("role")].StringValue(); got != "ops-external-secrets-role_id" {
 			t.Errorf("%s role = %q, want ops-external-secrets-role_id", c.name, got)
 		}
+	}
+}
+
+// karpenterResources returns every resource string of a policy's statements.
+func karpenterResources(t *testing.T, r pulumi.MockResourceArgs) []string {
+	t.Helper()
+	var doc struct {
+		Statement []map[string]any `json:"Statement"`
+	}
+	if err := json.Unmarshal([]byte(r.Inputs[resource.PropertyKey("policy")].StringValue()), &doc); err != nil {
+		t.Fatalf("%s: bad policy: %v", r.Name, err)
+	}
+	var out []string
+	for _, s := range doc.Statement {
+		switch v := s["Resource"].(type) {
+		case string:
+			out = append(out, v)
+		case []any:
+			for _, e := range v {
+				out = append(out, e.(string))
+			}
+		}
+	}
+	return out
+}
+
+func TestOpsKarpenterControllerPolicies(t *testing.T) {
+	rs := runOps(t)
+
+	policies := map[string]pulumi.MockResourceArgs{}
+	for _, r := range ofType(rs, rolePolicyType) {
+		if strings.HasPrefix(r.Name, "ops-karpenter-") {
+			policies[r.Name] = r
+		}
+	}
+	names := []string{
+		"ops-karpenter-eks-integration",
+		"ops-karpenter-iam-integration",
+		"ops-karpenter-interruption",
+		"ops-karpenter-node-lifecycle",
+		"ops-karpenter-resource-discovery",
+	}
+	if len(policies) != len(names) {
+		t.Fatalf("want %d karpenter policies, got %d", len(names), len(policies))
+	}
+	for _, n := range names {
+		r, ok := policies[n]
+		if !ok {
+			t.Errorf("missing role policy %q", n)
+			continue
+		}
+		if got := r.Inputs[resource.PropertyKey("role")].StringValue(); got != "ops-karpenter-controller-role_id" {
+			t.Errorf("%s role = %q", n, got)
+		}
+		doc := r.Inputs[resource.PropertyKey("policy")].StringValue()
+		if !json.Valid([]byte(doc)) {
+			t.Errorf("%s: invalid JSON", n)
+		}
+		if strings.Contains(doc, "{{") {
+			t.Errorf("%s: unreplaced placeholder", n)
+		}
+	}
+
+	contains := func(policy, res string) {
+		t.Helper()
+		for _, got := range karpenterResources(t, policies[policy]) {
+			if got == res {
+				return
+			}
+		}
+		t.Errorf("%s missing resource %q", policy, res)
+	}
+	contains("ops-karpenter-iam-integration", "arn:aws:iam::*:role/ops-cluster-karpenter-node")
+	contains("ops-karpenter-interruption", "arn:aws:sqs:us-east-1:*:ops-cluster-karpenter")
+	contains("ops-karpenter-eks-integration", "arn:aws:eks:us-east-1:*:cluster/ops-cluster")
+
+	var found bool
+	for _, r := range ofType(rs, roleType) {
+		if r.Name == "ops-karpenter-node-role" {
+			found = true
+			if got := r.Inputs[resource.PropertyKey("name")].StringValue(); got != "ops-cluster-karpenter-node" {
+				t.Errorf("node role name = %q", got)
+			}
+		}
+	}
+	if !found {
+		t.Error("missing ops-karpenter-node-role")
 	}
 }

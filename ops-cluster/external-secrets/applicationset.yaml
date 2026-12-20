@@ -27,6 +27,9 @@ spec:
             valuesObject:
               serviceAccount:
                 name: external-secrets
+              global:
+                nodeSelector:
+                  workload: infrastructure
         - repoURL: https://github.com/Amertz08/gitops-infra.git
           targetRevision: main
           path: ops-cluster/external-secrets/stores

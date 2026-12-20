@@ -10,6 +10,10 @@ spec:
   provider:
     type: Kubernetes
     kubernetes:
+      envoyDeployment:
+        pod:
+          nodeSelector:
+            workload: infrastructure
       envoyService:
         type: NodePort
         externalTrafficPolicy: Local
