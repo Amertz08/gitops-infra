@@ -38,7 +38,7 @@ type Args struct {
 	NodeRoleArn    pulumi.StringInput
 	// ExternalSecretsRoleArn is this cluster's External Secrets role (from the ops-cluster-iam project), bound to external-secrets/external-secrets via Pod Identity.
 	ExternalSecretsRoleArn pulumi.StringInput
-	// LokiRoleArn is this cluster's Loki role (from the ops-cluster-iam project), bound to monitoring/loki via Pod Identity.
+	// LokiRoleArn is this cluster's Loki role (from the ops-cluster-observability project), bound to monitoring/loki via Pod Identity.
 	LokiRoleArn pulumi.StringInput
 	// EbsCsiDriverRoleArn is this cluster's EBS CSI driver role (from the ops-cluster-iam project), bound to kube-system/ebs-csi-controller-sa via Pod Identity.
 	EbsCsiDriverRoleArn pulumi.StringInput

@@ -30,8 +30,8 @@ type Outputs struct {
 	EbsCsiDriverRoleArn pulumi.StringOutput
 }
 
-// PodIdentityTrustPolicy is the trust policy of every role assumed through EKS Pod Identity.
-func PodIdentityTrustPolicy() (string, error) {
+// podIdentityTrustPolicy is the trust policy of every role assumed through EKS Pod Identity.
+func podIdentityTrustPolicy() (string, error) {
 	b, err := json.Marshal(map[string]any{
 		"Version": "2012-10-17",
 		"Statement": []any{map[string]any{
@@ -151,7 +151,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	// The EKS cluster is named "<Name>-cluster" (eks.New in pulumi/ops-cluster); the SSM read scope follows it.
 	clusterName := fmt.Sprintf("%s-cluster", name)
 
-	podIdentityDoc, err := PodIdentityTrustPolicy()
+	podIdentityDoc, err := podIdentityTrustPolicy()
 	if err != nil {
 		return nil, err
 	}

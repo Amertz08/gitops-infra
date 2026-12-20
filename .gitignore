@@ -7,5 +7,6 @@ pulumi/networking/networking
 pulumi/ops-cluster/ops-cluster
 pulumi/app-cluster/app-cluster
 pulumi/ops-cluster-iam/ops-cluster-iam
+pulumi/ops-cluster-observability/ops-cluster-observability
 pulumi/dns/dns
 pulumi/app-cluster-iam/app-cluster-iam
