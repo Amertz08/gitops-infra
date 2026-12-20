@@ -23,7 +23,7 @@ You have access to the `jev` classification tool/skill. Use Jev as a fast, non-g
 ### Rules of Engagement
 - **Judgments in Jev, decisions in code:** Jev answers small, concrete questions about language (one judgment per question). Code holds the rules that map those answers to an action. Never ask Jev "is this safe?" or "should I proceed?"; ask the underlying questions and decide in code.
 - **No confirmation for the Jev call itself:** Run Jev checks as an internal step without asking the user first, subject to the data rules below.
-- **Data rules:** Never send secret material to Jev (anything under `argocd/secrets/`, SealedSecret or Secret manifests, tokens, keys, kubeconfigs, or log lines containing them). Redact or exclude it first, and send only the state each question needs.
+- **Data rules:** Never send secret material to Jev (SealedSecret or Secret manifests, tokens, keys, kubeconfigs, or log lines containing them). Redact or exclude it first, and send only the state each question needs.
 - **When to Delegate to Jev:**
   1. **Pre-Action Gate:** Before shell commands that modify infrastructure, databases, or production configs, decide risk in code first: commands such as `kubectl apply|delete|patch`, `pulumi up|destroy`, `argocd app sync|delete`, or anything targeting prod always require explicit user approval. Use Jev only for ambiguous language judgments, e.g. a `Noul` for "did the user's message ask for this change?".
   2. **Bulk Triage & Filtering:** When analyzing logs, issues, PRs, or multi-file diffs, use Jev to score items (e.g. a `Noul` per item, a `Choice` for failure category) instead of reasoning over every item in context. Pair every `Choice` with a `Noul` asking whether anything fits.
