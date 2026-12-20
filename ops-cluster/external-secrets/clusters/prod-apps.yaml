@@ -1,0 +1,31 @@
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: prod-apps
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: prod-apps-cluster-parameter-store
+  target:
+    name: prod-apps
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      type: Opaque
+      metadata:
+        labels:
+          argocd.argoproj.io/secret-type: cluster
+          gitops-infra/env: prod
+      data:
+        name: prod-apps
+        server: '{{ .arn }}'
+        project: default
+  data:
+    - secretKey: arn
+      remoteRef:
+        key: /prod-apps-cluster/arn
