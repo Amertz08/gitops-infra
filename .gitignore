@@ -1,6 +1,7 @@
 .idea/
 *.iml
 .DS_Store
+.kuberlr
 
 # Pulumi build artifacts
 pulumi/networking/networking
