@@ -6,8 +6,9 @@ config:
       ManagedBy: Pulumi
   ops-cluster:networkingStackRef: Amertz08/networking/ops
   ops-cluster:iamStackRef: Amertz08/ops-cluster-iam/ops
+  ops-cluster:dnsStackRef: Amertz08/dns/ops
   ops-cluster:eksInstanceType: t3.large
-  ops-cluster:eksNodeCount: 2
+  ops-cluster:eksNodeCount: 3
   ops-cluster:argocdIdcInstanceArn: arn:aws:sso:::instance/ssoins-72232d93522832a8
   ops-cluster:argocdIdcRegion: us-east-1
   ops-cluster:argocdAdminGroupId: d4980448-70e1-70f7-be68-c0ba71b75f2f

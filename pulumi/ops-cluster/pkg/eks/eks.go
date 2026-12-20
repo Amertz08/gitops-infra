@@ -38,6 +38,10 @@ type Args struct {
 	NodeRoleArn    pulumi.StringInput
 	// ExternalSecretsRoleArn is this cluster's External Secrets role (from the ops-cluster-iam project), bound to external-secrets/external-secrets via Pod Identity.
 	ExternalSecretsRoleArn pulumi.StringInput
+	// LokiRoleArn is this cluster's Loki role (from the ops-cluster-iam project), bound to monitoring/loki via Pod Identity.
+	LokiRoleArn pulumi.StringInput
+	// EbsCsiDriverRoleArn is this cluster's EBS CSI driver role (from the ops-cluster-iam project), bound to kube-system/ebs-csi-controller-sa via Pod Identity.
+	EbsCsiDriverRoleArn pulumi.StringInput
 }
 
 type Outputs struct {
@@ -177,6 +181,32 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	ebsCsiConfig, err := json.Marshal(map[string]any{
+		"controller": map[string]any{"nodeSelector": infraNodes},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// EBS CSI driver add-on (controller pinned to the infrastructure node group; provisions the gp3 volumes for Prometheus and Grafana).
+	_, err = awseks.NewAddon(ctx, fmt.Sprintf("%s-ebs-csi-driver", name), &awseks.AddonArgs{
+		ClusterName:         cluster.Name,
+		AddonName:           pulumi.String("aws-ebs-csi-driver"),
+		ConfigurationValues: pulumi.String(string(ebsCsiConfig)),
+		PodIdentityAssociations: awseks.AddonPodIdentityAssociationArray{
+			&awseks.AddonPodIdentityAssociationArgs{
+				RoleArn:        args.EbsCsiDriverRoleArn,
+				ServiceAccount: pulumi.String("ebs-csi-controller-sa"),
+			},
+		},
+		ResolveConflictsOnCreate: pulumi.String("OVERWRITE"),
+		ResolveConflictsOnUpdate: pulumi.String("OVERWRITE"),
+		Tags:                     tags.Name(fmt.Sprintf("%s-ebs-csi-driver", name)),
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
+	if err != nil {
+		return nil, err
+	}
+
 	// External Secrets Operator authenticates through EKS Pod Identity.
 	_, err = awseks.NewPodIdentityAssociation(ctx, fmt.Sprintf("%s-external-secrets-pod-identity", name), &awseks.PodIdentityAssociationArgs{
 		ClusterName:    cluster.Name,
@@ -184,6 +214,18 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		ServiceAccount: pulumi.String("external-secrets"),
 		RoleArn:        args.ExternalSecretsRoleArn,
 		Tags:           tags.Name(fmt.Sprintf("%s-external-secrets-pod-identity", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	// Loki authenticates to S3 through EKS Pod Identity.
+	_, err = awseks.NewPodIdentityAssociation(ctx, fmt.Sprintf("%s-loki-pod-identity", name), &awseks.PodIdentityAssociationArgs{
+		ClusterName:    cluster.Name,
+		Namespace:      pulumi.String("monitoring"),
+		ServiceAccount: pulumi.String("loki"),
+		RoleArn:        args.LokiRoleArn,
+		Tags:           tags.Name(fmt.Sprintf("%s-loki-pod-identity", name)),
 	}, opts...)
 	if err != nil {
 		return nil, err

@@ -1,7 +1,8 @@
 // Package ingress creates the internet-facing and internal NLBs that pass TCP 80/443 through to
 // Envoy Gateway. Each NLB fronts one Gateway, whose Envoy Service is a NodePort Service with fixed
 // node ports; the target groups are instance targets on those ports, and the managed node group's
-// Auto Scaling group registers every node in them.
+// Auto Scaling group registers every node in them. The internal NLB is also published as `*.<zone>`
+// in the dns project's private zone.
 package ingress
 
 import (
@@ -11,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/autoscaling"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/lb"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/route53"
 	awsvpc "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/vpc"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
@@ -35,6 +37,9 @@ type Args struct {
 	NodeAsgName pulumi.StringInput
 	// InternalAllowedCidrs may reach the internal NLB on 80/443.
 	InternalAllowedCidrs pulumi.StringArray
+	// InternalZoneId and InternalZoneName identify the ops.internal private zone owned by the dns project.
+	InternalZoneId   pulumi.StringInput
+	InternalZoneName pulumi.StringInput
 }
 
 type Outputs struct {
@@ -52,16 +57,32 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	_, err = route53.NewRecord(ctx, fmt.Sprintf("%s-internal-wildcard", args.Name), &route53.RecordArgs{
+		ZoneId: args.InternalZoneId,
+		Name:   pulumi.Sprintf("*.%s", args.InternalZoneName),
+		Type:   pulumi.String("A"),
+		Aliases: route53.RecordAliasArray{
+			&route53.RecordAliasArgs{
+				Name:                 internal.DnsName,
+				ZoneId:               internal.ZoneId,
+				EvaluateTargetHealth: pulumi.Bool(false),
+			},
+		},
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Outputs{
-		PublicNlbDnsName:   pub,
-		InternalNlbDnsName: internal,
+		PublicNlbDnsName:   pub.DnsName,
+		InternalNlbDnsName: internal.DnsName,
 	}, nil
 }
 
 // newNlb creates one NLB with TCP 80/443 listeners forwarding to instance target groups on the
 // Envoy NodePorts, attached to the node Auto Scaling group. Logical names stay short: AWS caps
 // NLB and target group names at 32 characters, including Pulumi's 8-character autoname suffix.
-func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnets pulumi.StringArrayInput, ingressCidrs pulumi.StringArray, httpNodePort, httpsNodePort int, opts ...pulumi.ResourceOption) (pulumi.StringOutput, error) {
+func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnets pulumi.StringArrayInput, ingressCidrs pulumi.StringArray, httpNodePort, httpsNodePort int, opts ...pulumi.ResourceOption) (*lb.LoadBalancer, error) {
 	prefix := fmt.Sprintf("%s-%s", args.Name, scheme)
 
 	sg, err := ec2.NewSecurityGroup(ctx, prefix+"-nlb-sg", &ec2.SecurityGroupArgs{
@@ -70,7 +91,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 		Tags:        tags.Name(prefix + "-nlb-sg"),
 	}, opts...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return nil, err
 	}
 
 	for i, cidr := range ingressCidrs {
@@ -85,7 +106,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 				Tags:            tags.Name(name),
 			}, opts...)
 			if err != nil {
-				return pulumi.StringOutput{}, err
+				return nil, err
 			}
 		}
 	}
@@ -101,7 +122,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 			Tags:                      tags.Name(outName),
 		}, opts...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return nil, err
 		}
 
 		inName := fmt.Sprintf("%s-nlb-to-nodes-%d", prefix, port)
@@ -115,7 +136,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 			Tags:                      tags.Name(inName),
 		}, opts...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return nil, err
 		}
 	}
 
@@ -128,7 +149,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 		Tags:                         tags.Name(prefix + "-nlb"),
 	}, opts...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return nil, err
 	}
 
 	for _, l := range []struct {
@@ -154,7 +175,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 			Tags: tags.Name(tgName),
 		}, opts...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return nil, err
 		}
 
 		listenerName := fmt.Sprintf("%s-%d", prefix, l.port)
@@ -171,7 +192,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 			Tags: tags.Name(listenerName),
 		}, opts...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return nil, err
 		}
 
 		_, err = autoscaling.NewAttachment(ctx, tgName+"-asg", &autoscaling.AttachmentArgs{
@@ -179,9 +200,9 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 			LbTargetGroupArn:     tg.Arn,
 		}, opts...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return nil, err
 		}
 	}
 
-	return lbRes.DnsName, nil
+	return lbRes, nil
 }

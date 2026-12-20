@@ -1,0 +1,8 @@
+config:
+  aws:region: us-east-1
+  aws:defaultTags:
+    tags:
+      Environment: qa
+      ManagedBy: Pulumi
+  dns:networkingStackRef: Amertz08/networking/qa
+  dns:opsNetworkingStackRef: Amertz08/networking/ops

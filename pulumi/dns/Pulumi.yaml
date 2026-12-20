@@ -1,0 +1,3 @@
+name: dns
+runtime: go
+description: Route53 private hosted zones <env>.internal for the ops, qa and prod VPCs — survive cluster destroy/recreate
