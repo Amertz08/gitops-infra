@@ -4,3 +4,4 @@
 
 # Pulumi build artifacts
 pulumi/networking/networking
+pulumi/clusters/clusters
