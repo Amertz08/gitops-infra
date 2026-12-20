@@ -27,6 +27,14 @@ const (
 	iamRoleType           = "aws:iam/role:Role"
 	stackRefType          = "pulumi:pulumi:StackReference"
 	ssmParamType          = "aws:ssm/parameter:Parameter"
+	accessEntryType       = "aws:eks/accessEntry:AccessEntry"
+	queueType             = "aws:sqs/queue:Queue"
+	queuePolicyType       = "aws:sqs/queuePolicy:QueuePolicy"
+	eventRuleType         = "aws:cloudwatch/eventRule:EventRule"
+	eventTargetType       = "aws:cloudwatch/eventTarget:EventTarget"
+
+	karpenterControllerRoleArn = "arn:aws:iam::111122223333:role/ops-karpenter-controller-role"
+	karpenterNodeRoleArn       = "arn:aws:iam::111122223333:role/ops-cluster-karpenter-node"
 
 	opsCapabilityRoleArn = "arn:aws:iam::111122223333:role/ops-argocd-capability-role"
 	clusterAdminPolicy   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
@@ -56,6 +64,9 @@ func (m *recordingMocks) NewResource(args pulumi.MockResourceArgs) (string, reso
 				}),
 			}),
 		})
+	case queueType:
+		outs["arn"] = resource.NewStringProperty("arn:aws:sqs:us-east-1:111122223333:" + outs["name"].StringValue())
+		outs["url"] = resource.NewStringProperty("https://sqs.us-east-1.amazonaws.com/111122223333/" + outs["name"].StringValue())
 	case tgType:
 		outs["arn"] = resource.NewStringProperty("arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/" + args.Name + "/0123456789abcdef")
 	case clusterType:
@@ -112,6 +123,8 @@ func iamOutputs() resource.PropertyMap {
 		"nodeRoleArn":             "arn:aws:iam::111122223333:role/ops-node-role",
 		"argocdCapabilityRoleArn": opsCapabilityRoleArn,
 		"externalSecretsRoleArn":  "arn:aws:iam::111122223333:role/ops-external-secrets-role",
+		"karpenterControllerRoleArn": karpenterControllerRoleArn,
+		"karpenterNodeRoleArn":       karpenterNodeRoleArn,
 	})
 }
 
@@ -475,8 +488,8 @@ func TestOpsArgoCdCapability(t *testing.T) {
 
 func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 	rs := runStack(t)
-	if n := len(ofType(rs, podIdentityType)); n != 1 {
-		t.Fatalf("want 1 pod identity association, got %d", n)
+	if n := len(ofType(rs, podIdentityType)); n != 2 {
+		t.Fatalf("want 2 pod identity associations (external-secrets, karpenter), got %d", n)
 	}
 	pias := withPrefix(ofType(rs, podIdentityType), "ops-external-secrets-pod-identity")
 	if len(pias) != 1 {
@@ -491,6 +504,121 @@ func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 	for key, want := range checks {
 		if got := input(pias[0], key).StringValue(); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestOpsNodeGroupInfrastructureLabel(t *testing.T) {
+	rs := runStack(t)
+	ngs := ofType(rs, nodeGroupType)
+	if len(ngs) != 1 {
+		t.Fatalf("want 1 node group, got %d", len(ngs))
+	}
+	labels := objectOf(t, input(ngs[0], "labels"))
+	if len(labels) != 1 || labels["workload"].StringValue() != "infrastructure" {
+		t.Errorf("labels = %v, want exactly {workload: infrastructure}", labels)
+	}
+}
+
+func TestOpsKarpenter(t *testing.T) {
+	rs := runStack(t)
+	const queueArn = "arn:aws:sqs:us-east-1:111122223333:ops-cluster-karpenter"
+
+	pias := withPrefix(ofType(rs, podIdentityType), "ops-karpenter-pod-identity")
+	if len(pias) != 1 {
+		t.Fatalf("want 1 karpenter pod identity association, got %d", len(pias))
+	}
+	for key, want := range map[string]string{
+		"namespace":      "kube-system",
+		"serviceAccount": "karpenter",
+		"roleArn":        karpenterControllerRoleArn,
+		"clusterName":    "ops-cluster",
+	} {
+		if got := input(pias[0], key).StringValue(); got != want {
+			t.Errorf("pia %s = %q, want %q", key, got, want)
+		}
+	}
+
+	entries := ofType(rs, accessEntryType)
+	if len(entries) != 1 {
+		t.Fatalf("want 1 access entry, got %d", len(entries))
+	}
+	if got := input(entries[0], "type").StringValue(); got != "EC2_LINUX" {
+		t.Errorf("access entry type = %q", got)
+	}
+	if got := input(entries[0], "principalArn").StringValue(); got != karpenterNodeRoleArn {
+		t.Errorf("access entry principalArn = %q", got)
+	}
+
+	queues := ofType(rs, queueType)
+	if len(queues) != 1 {
+		t.Fatalf("want 1 queue, got %d", len(queues))
+	}
+	if got := input(queues[0], "name").StringValue(); got != "ops-cluster-karpenter" {
+		t.Errorf("queue name = %q", got)
+	}
+	if got := input(queues[0], "messageRetentionSeconds").NumberValue(); got != 300 {
+		t.Errorf("messageRetentionSeconds = %v", got)
+	}
+	if !input(queues[0], "sqsManagedSseEnabled").BoolValue() {
+		t.Error("sqsManagedSseEnabled = false")
+	}
+
+	qps := ofType(rs, queuePolicyType)
+	if len(qps) != 1 {
+		t.Fatalf("want 1 queue policy, got %d", len(qps))
+	}
+	var doc struct {
+		Statement []struct {
+			Effect    string
+			Principal any
+			Action    string
+			Resource  string
+		}
+	}
+	if err := json.Unmarshal([]byte(input(qps[0], "policy").StringValue()), &doc); err != nil {
+		t.Fatalf("queue policy json: %v", err)
+	}
+	found := false
+	for _, s := range doc.Statement {
+		pm, _ := s.Principal.(map[string]any)
+		svc, _ := pm["Service"].([]any)
+		for _, p := range svc {
+			if s.Effect == "Allow" && s.Action == "sqs:SendMessage" && s.Resource == queueArn && p == "events.amazonaws.com" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no Allow sqs:SendMessage for events.amazonaws.com on %s in %+v", queueArn, doc)
+	}
+
+	var detailTypes []string
+	for _, r := range ofType(rs, eventRuleType) {
+		var p map[string][]string
+		if err := json.Unmarshal([]byte(input(r, "eventPattern").StringValue()), &p); err != nil {
+			t.Fatalf("event pattern: %v", err)
+		}
+		detailTypes = append(detailTypes, p["detail-type"]...)
+	}
+	wantTypes := []string{
+		"AWS Health Event",
+		"EC2 Spot Instance Interruption Warning",
+		"EC2 Instance Rebalance Recommendation",
+		"EC2 Instance State-change Notification",
+		"EC2 Capacity Reservation Instance Interruption Warning",
+	}
+	if strings.Join(detailTypes, "|") != strings.Join(wantTypes, "|") {
+		t.Errorf("detail-types = %v, want %v", detailTypes, wantTypes)
+	}
+
+	targets := ofType(rs, eventTargetType)
+	if len(targets) != 5 {
+		t.Fatalf("want 5 event targets, got %d", len(targets))
+	}
+	for _, tg := range targets {
+		if got := input(tg, "arn").StringValue(); got != queueArn {
+			t.Errorf("target arn = %q, want %q", got, queueArn)
 		}
 	}
 }

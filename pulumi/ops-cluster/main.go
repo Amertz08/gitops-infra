@@ -5,6 +5,7 @@ import (
 
 	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/eks"
 	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/ingress"
+	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/karpenter"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 )
@@ -46,6 +47,8 @@ type clusterIam struct {
 	ref                         *pulumi.StackReference
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
 	externalSecretsRoleArn      pulumi.StringOutput
+
+	karpenterControllerRoleArn, karpenterNodeRoleArn pulumi.StringOutput
 }
 
 func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
@@ -60,6 +63,9 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 		clusterRoleArn:         stringOutput(ref, "clusterRoleArn"),
 		nodeRoleArn:            stringOutput(ref, "nodeRoleArn"),
 		externalSecretsRoleArn: stringOutput(ref, "externalSecretsRoleArn"),
+
+		karpenterControllerRoleArn: stringOutput(ref, "karpenterControllerRoleArn"),
+		karpenterNodeRoleArn:       stringOutput(ref, "karpenterNodeRoleArn"),
 	}, nil
 }
 
@@ -143,6 +149,16 @@ func deployOps(ctx *pulumi.Context) error {
 		return err
 	}
 
+	karpenterOut, err := karpenter.New(ctx, karpenter.Args{
+		Name:              "ops",
+		ClusterName:       eksOut.ClusterName,
+		ControllerRoleArn: iam.karpenterControllerRoleArn,
+		NodeRoleArn:       iam.karpenterNodeRoleArn,
+	})
+	if err != nil {
+		return err
+	}
+
 	// Internal NLB: the ops VPC and both spokes; VPN clients arrive SNATed from the ops VPC.
 	internal := pulumi.StringArray{net.vpcCidr}
 	for _, c := range spokeCidrs {
@@ -167,6 +183,7 @@ func deployOps(ctx *pulumi.Context) error {
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
 	ctx.Export("argocdServerUrl", eksOut.ArgoCdServerUrl)
+	ctx.Export("karpenterInterruptionQueueName", karpenterOut.InterruptionQueueName)
 	exportIngress(ctx, ingressOut)
 	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
 

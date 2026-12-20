@@ -14,6 +14,8 @@ import (
 type Args struct {
 	// Name prefixes every resource created here; the EKS cluster is named "<Name>-cluster".
 	Name string
+	// Region is the AWS region; it scopes the Karpenter controller policies.
+	Region string
 }
 
 type Outputs struct {
@@ -21,6 +23,9 @@ type Outputs struct {
 	NodeRoleArn            pulumi.StringOutput
 	ArgoCdRoleArn          pulumi.StringOutput
 	ExternalSecretsRoleArn pulumi.StringOutput
+
+	KarpenterControllerRoleArn pulumi.StringOutput
+	KarpenterNodeRoleArn       pulumi.StringOutput
 }
 
 // ssmReadPolicy grants read-only access to the SSM parameters under /<clusterName>/.
@@ -131,7 +136,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	// The EKS cluster is named "<Name>-cluster" (eks.New in pulumi/ops-cluster); the SSM read scope follows it.
 	clusterName := fmt.Sprintf("%s-cluster", name)
 
-	esoDoc, err := json.Marshal(map[string]any{
+	podIdentityDoc, err := json.Marshal(map[string]any{
 		"Version": "2012-10-17",
 		"Statement": []any{map[string]any{
 			"Effect":    "Allow",
@@ -144,7 +149,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	}
 
 	esoRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-external-secrets-role", name), &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(string(esoDoc)),
+		AssumeRolePolicy: pulumi.String(string(podIdentityDoc)),
 		Tags:             tags.Name(fmt.Sprintf("%s-external-secrets-role", name)),
 	}, opts...)
 	if err != nil {
@@ -184,10 +189,61 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	// The role name is fixed because ops-cluster/karpenter/nodepools/ephemeral.yaml references it.
+	karpenterNodeName := fmt.Sprintf("%s-karpenter-node", clusterName)
+	karpenterNodeRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-karpenter-node-role", name), &iam.RoleArgs{
+		Name:             pulumi.String(karpenterNodeName),
+		AssumeRolePolicy: pulumi.String(string(nodeRoleDoc)),
+		Tags:             tags.Name(fmt.Sprintf("%s-karpenter-node-role", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	karpenterNodePolicies := []string{
+		"arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy",
+		"arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy",
+		"arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly",
+		"arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+	}
+	for i, policy := range karpenterNodePolicies {
+		_, err = iam.NewRolePolicyAttachment(ctx, fmt.Sprintf("%s-karpenter-node-policy-%d", name, i), &iam.RolePolicyAttachmentArgs{
+			Role:      karpenterNodeRole.Name,
+			PolicyArn: pulumi.String(policy),
+		}, opts...)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	karpenterControllerRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-karpenter-controller-role", name), &iam.RoleArgs{
+		AssumeRolePolicy: pulumi.String(string(podIdentityDoc)),
+		Tags:             tags.Name(fmt.Sprintf("%s-karpenter-controller-role", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	karpenterPolicies, err := karpenterControllerPolicies(clusterName, args.Region, karpenterNodeName, fmt.Sprintf("%s-karpenter", clusterName))
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range karpenterPolicies {
+		_, err = iam.NewRolePolicy(ctx, fmt.Sprintf("%s-karpenter-%s", name, p.Suffix), &iam.RolePolicyArgs{
+			Role:   karpenterControllerRole.ID(),
+			Policy: pulumi.String(p.Document),
+		}, opts...)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	return &Outputs{
-		ClusterRoleArn:         clusterRole.Arn,
-		NodeRoleArn:            nodeRole.Arn,
-		ArgoCdRoleArn:          capRole.Arn,
-		ExternalSecretsRoleArn: esoRole.Arn,
+		ClusterRoleArn:             clusterRole.Arn,
+		NodeRoleArn:                nodeRole.Arn,
+		ArgoCdRoleArn:              capRole.Arn,
+		ExternalSecretsRoleArn:     esoRole.Arn,
+		KarpenterControllerRoleArn: karpenterControllerRole.Arn,
+		KarpenterNodeRoleArn:       karpenterNodeRole.Arn,
 	}, nil
 }

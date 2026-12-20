@@ -128,6 +128,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		NodeRoleArn:   args.NodeRoleArn,
 		SubnetIds:     args.PrivateSubnetIds,
 		InstanceTypes: pulumi.StringArray{pulumi.String(args.InstanceType)},
+		Labels:        pulumi.StringMap{"workload": pulumi.String("infrastructure")},
 		ScalingConfig: &awseks.NodeGroupScalingConfigArgs{
 			DesiredSize: pulumi.Int(args.NodeCount),
 			MinSize:     pulumi.Int(1),

@@ -24,6 +24,15 @@ spec:
           targetRevision: 1.10.1
           helm:
             releaseName: eg
+            valuesObject:
+              deployment:
+                pod:
+                  nodeSelector:
+                    workload: infrastructure
+              certgen:
+                job:
+                  nodeSelector:
+                    workload: infrastructure
         - repoURL: https://github.com/Amertz08/gitops-infra.git
           targetRevision: main
           path: ops-cluster/envoy-gateway/gateways
