@@ -207,6 +207,34 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	corednsConfig, err := json.Marshal(map[string]any{
+		"replicaCount":        2,
+		"nodeSelector":        infraNodes,
+		"podDisruptionBudget": map[string]any{"enabled": true, "maxUnavailable": 1},
+		"topologySpreadConstraints": []any{map[string]any{
+			"maxSkew":           1,
+			"topologyKey":       "topology.kubernetes.io/zone",
+			"whenUnsatisfiable": "DoNotSchedule",
+			"labelSelector":     map[string]any{"matchLabels": map[string]string{"k8s-app": "kube-dns"}},
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// CoreDNS as a managed add-on: 2 replicas spread across zones with a PDB, pinned to the infrastructure node group (adopts the self-managed CoreDNS that EKS installs at cluster creation).
+	_, err = awseks.NewAddon(ctx, fmt.Sprintf("%s-coredns", name), &awseks.AddonArgs{
+		ClusterName:              cluster.Name,
+		AddonName:                pulumi.String("coredns"),
+		ConfigurationValues:      pulumi.String(string(corednsConfig)),
+		ResolveConflictsOnCreate: pulumi.String("OVERWRITE"),
+		ResolveConflictsOnUpdate: pulumi.String("OVERWRITE"),
+		Tags:                     tags.Name(fmt.Sprintf("%s-coredns", name)),
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
+	if err != nil {
+		return nil, err
+	}
+
 	// External Secrets Operator authenticates through EKS Pod Identity.
 	_, err = awseks.NewPodIdentityAssociation(ctx, fmt.Sprintf("%s-external-secrets-pod-identity", name), &awseks.PodIdentityAssociationArgs{
 		ClusterName:    cluster.Name,

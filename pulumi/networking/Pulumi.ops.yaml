@@ -3,22 +3,26 @@ config:
   networking:availabilityZones:
     - us-east-1a
     - us-east-1b
+    - us-east-1c
   networking:vpcCidr: 10.0.0.0/16
   networking:publicSubnetCidrs:
     - 10.0.128.0/24
     - 10.0.129.0/24
+    - 10.0.131.0/24
   networking:privateSubnetCidrs:
     - 10.0.0.0/20
     - 10.0.16.0/20
+    - 10.0.32.0/20
   networking:vpnClientCidr: 172.16.0.0/22
   aws:defaultTags:
     tags:
       Environment: ops
       ManagedBy: Pulumi
-  networking:natGatewayCount: "2"
+  networking:natGatewayCount: "3"
   networking:tgwSubnetCidrs:
     - 10.0.130.0/28
     - 10.0.130.16/28
+    - 10.0.130.32/28
   networking:spokeVpcCidrs:
     - 10.1.0.0/16
     - 10.2.0.0/16

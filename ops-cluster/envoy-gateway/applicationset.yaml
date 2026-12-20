@@ -26,9 +26,20 @@ spec:
             releaseName: eg
             valuesObject:
               deployment:
+                replicas: 2
                 pod:
                   nodeSelector:
                     workload: infrastructure
+                  topologySpreadConstraints:
+                    - maxSkew: 1
+                      topologyKey: topology.kubernetes.io/zone
+                      whenUnsatisfiable: DoNotSchedule
+                      labelSelector:
+                        matchLabels:
+                          control-plane: envoy-gateway
+                          app.kubernetes.io/instance: eg
+              podDisruptionBudget:
+                minAvailable: 1
               certgen:
                 job:
                   nodeSelector:
