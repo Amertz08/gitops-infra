@@ -3,26 +3,22 @@ package main
 import (
 	"fmt"
 
-	"github.com/adammertz/gitops-infra/pulumi/clusters/pkg/eks"
-	"github.com/adammertz/gitops-infra/pulumi/clusters/pkg/ingress"
+	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/eks"
+	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/ingress"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 )
 
-func main() {
-	pulumi.Run(func(ctx *pulumi.Context) error {
-		switch ctx.Stack() {
-		case "ops":
-			return deployOps(ctx)
-		case "qa", "prod":
-			return deployApps(ctx)
-		default:
-			return fmt.Errorf("unknown stack: %s", ctx.Stack())
-		}
-	})
+func main() { pulumi.Run(program) }
+
+func program(ctx *pulumi.Context) error {
+	if ctx.Stack() != "ops" {
+		return fmt.Errorf("unknown stack: %s", ctx.Stack())
+	}
+	return deployOps(ctx)
 }
 
-// network is what a clusters stack reads from the networking stack of the same environment.
+// network is what the ops cluster stack reads from the networking stack.
 type network struct {
 	ref                               *pulumi.StackReference
 	vpcId, vpcCidr                    pulumi.StringOutput
@@ -45,7 +41,7 @@ func readNetwork(ctx *pulumi.Context, cfg *config.Config) (*network, error) {
 	}, nil
 }
 
-// clusterIam is what a clusters stack reads from the IAM stack that owns its cluster roles.
+// clusterIam is what the ops cluster stack reads from the IAM stack that owns its cluster roles.
 type clusterIam struct {
 	ref                         *pulumi.StackReference
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
@@ -107,7 +103,7 @@ func toString(key string, v any) (string, error) {
 }
 
 func deployOps(ctx *pulumi.Context) error {
-	cfg := config.New(ctx, "clusters")
+	cfg := config.New(ctx, "ops-cluster")
 	net, err := readNetwork(ctx, cfg)
 	if err != nil {
 		return err
@@ -129,7 +125,6 @@ func deployOps(ctx *pulumi.Context) error {
 
 	eksOut, err := eks.New(ctx, eks.Args{
 		Name:             "ops",
-		Role:             eks.RoleOps,
 		VpcId:            net.vpcId,
 		PrivateSubnetIds: net.privateSubnetIds,
 		InstanceType:     cfg.Require("eksInstanceType"),
@@ -137,7 +132,7 @@ func deployOps(ctx *pulumi.Context) error {
 		ApiAllowedCidrs:  pulumi.StringArray{net.vpcCidr},
 		ClusterRoleArn:   iam.clusterRoleArn,
 		NodeRoleArn:      iam.nodeRoleArn,
-		ArgoCd: &eks.ArgoCdArgs{
+		ArgoCd: eks.ArgoCdArgs{
 			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),
 			IdcRegion:      cfg.Require("argocdIdcRegion"),
 			AdminGroupId:   cfg.Require("argocdAdminGroupId"),
@@ -174,72 +169,6 @@ func deployOps(ctx *pulumi.Context) error {
 	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
 	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
 	ctx.Export("argocdServerUrl", eksOut.ArgoCdServerUrl)
-	exportIngress(ctx, ingressOut)
-	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
-
-	return nil
-}
-
-func deployApps(ctx *pulumi.Context) error {
-	env := ctx.Stack()
-	clusterName := env + "-apps"
-	cfg := config.New(ctx, "clusters")
-	net, err := readNetwork(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	iam, err := readIam(ctx, cfg)
-	if err != nil {
-		return err
-	}
-
-	opsIamRef, err := pulumi.NewStackReference(ctx, "ops-iam-stack", &pulumi.StackReferenceArgs{
-		Name: pulumi.String(cfg.Require("opsIamStackRef")),
-	})
-	if err != nil {
-		return err
-	}
-
-	opsCidr := net.ref.GetStringOutput(pulumi.String("opsVpcCidr"))
-
-	eksOut, err := eks.New(ctx, eks.Args{
-		Name:             clusterName,
-		Role:             eks.RoleApps,
-		VpcId:            net.vpcId,
-		PrivateSubnetIds: net.privateSubnetIds,
-		InstanceType:     cfg.Require("eksInstanceType"),
-		NodeCount:        cfg.RequireInt("eksNodeCount"),
-		// The ops VPC: VPN clients arrive SNATed from it, and ops workloads reach apps clusters over the TGW.
-		ApiAllowedCidrs: pulumi.StringArray{opsCidr},
-		ClusterRoleArn:  iam.clusterRoleArn,
-		NodeRoleArn:     iam.nodeRoleArn,
-		ArgoCdRoleArn:   stringOutput(opsIamRef, "argocdCapabilityRoleArn"),
-	})
-	if err != nil {
-		return err
-	}
-
-	// Internal NLB: the cluster's own VPC plus ops (CI/CD and VPN users); the other spoke stays isolated.
-	ingressOut, err := ingress.New(ctx, ingress.Args{
-		Name:                   clusterName,
-		VpcId:                  net.vpcId,
-		PublicSubnetIds:        net.publicSubnetIds,
-		PrivateSubnetIds:       net.privateSubnetIds,
-		ClusterName:            eksOut.ClusterName,
-		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
-		InternalAllowedCidrs:   pulumi.StringArray{net.vpcCidr, opsCidr},
-		LbControllerRoleArn:    iam.lbcRoleArn,
-		LbControllerRoleName:   iam.lbcRoleName,
-	})
-	if err != nil {
-		return err
-	}
-
-	ctx.Export("clusterName", eksOut.ClusterName)
-	ctx.Export("clusterArn", eksOut.ClusterArn)
-	ctx.Export("clusterEndpoint", eksOut.ClusterEndpoint)
-	ctx.Export("clusterCertificateAuthority", eksOut.ClusterCertificateAuthority)
-	ctx.Export("oidcProviderArn", eksOut.OidcProviderArn)
 	exportIngress(ctx, ingressOut)
 	ctx.Export("kubeconfig", pulumi.ToSecret(eksOut.Kubeconfig))
 

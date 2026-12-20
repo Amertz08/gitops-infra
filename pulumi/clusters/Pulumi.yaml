@@ -1,3 +1,0 @@
-name: clusters
-runtime: go
-description: AWS EKS clusters — ops and apps clusters with their NLBs

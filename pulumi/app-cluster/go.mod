@@ -1,4 +1,4 @@
-module github.com/adammertz/gitops-infra/pulumi/clusters
+module github.com/adammertz/gitops-infra/pulumi/app-cluster
 
 go 1.26.6
 

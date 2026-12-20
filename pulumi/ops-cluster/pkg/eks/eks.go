@@ -3,7 +3,7 @@ package eks
 import (
 	"fmt"
 
-	"github.com/adammertz/gitops-infra/pulumi/clusters/pkg/tags"
+	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/tags"
 	awseks "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/eks"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	awsvpc "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/vpc"
@@ -20,31 +20,18 @@ type ArgoCdArgs struct {
 	RoleArn pulumi.StringInput
 }
 
-// ClusterRole is the use case a cluster serves.
-type ClusterRole string
-
-const (
-	// RoleOps hosts Argo CD, observability and CI/CD tooling.
-	RoleOps ClusterRole = "ops"
-	// RoleApps hosts team workloads behind Envoy.
-	RoleApps ClusterRole = "apps"
-)
-
 type Args struct {
 	// Name is the EKS cluster name and the prefix for every resource created here.
 	Name             string
-	Role             ClusterRole
 	VpcId            pulumi.StringInput
 	PrivateSubnetIds pulumi.StringArrayInput
 	InstanceType     string
 	NodeCount        int
 	// ApiAllowedCidrs may reach the private API endpoint on 443 (VPN clients arrive SNATed from the ops VPC).
 	ApiAllowedCidrs pulumi.StringArray
-	// ArgoCd, when non-nil, installs the managed Argo CD capability on this cluster (ops role only).
-	ArgoCd *ArgoCdArgs
-	// ArgoCdRoleArn, when non-nil, grants that remote Argo CD capability role cluster-admin on this cluster (apps role only).
-	ArgoCdRoleArn pulumi.StringInput
-	// ClusterRoleArn and NodeRoleArn are owned by the ops-/app-cluster-iam projects so they survive cluster destroy.
+	// ArgoCd configures the managed Argo CD capability installed on this cluster.
+	ArgoCd ArgoCdArgs
+	// ClusterRoleArn and NodeRoleArn are owned by the ops-cluster-iam project so they survive cluster destroy.
 	ClusterRoleArn pulumi.StringInput
 	NodeRoleArn    pulumi.StringInput
 }
@@ -57,7 +44,7 @@ type Outputs struct {
 	OidcProviderArn             pulumi.StringOutput
 	// ClusterSecurityGroupId is the EKS-managed security group on the control plane ENIs, nodes and pods.
 	ClusterSecurityGroupId pulumi.StringOutput
-	// ArgoCdServerUrl is set only when Args.ArgoCd is non-nil.
+	// ArgoCdServerUrl is the AWS-hosted Argo CD UI URL.
 	ArgoCdServerUrl pulumi.StringOutput
 	// Kubeconfig uses aws eks get-token for authentication (no static credentials).
 	Kubeconfig pulumi.StringOutput
@@ -81,7 +68,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			AuthenticationMode:                      pulumi.String("API_AND_CONFIG_MAP"),
 			BootstrapClusterCreatorAdminPermissions: pulumi.Bool(true),
 		},
-		Tags: roleTags(fmt.Sprintf("%s-cluster", name), args.Role),
+		Tags: roleTags(fmt.Sprintf("%s-cluster", name)),
 	}, opts...)
 	if err != nil {
 		return nil, err
@@ -127,7 +114,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			MinSize:     pulumi.Int(1),
 			MaxSize:     pulumi.Int(args.NodeCount + 2),
 		},
-		Tags: roleTags(fmt.Sprintf("%s-nodes", name), args.Role),
+		Tags: roleTags(fmt.Sprintf("%s-nodes", name)),
 	}, append(opts, pulumi.DependsOn([]pulumi.Resource{cluster}))...)
 	if err != nil {
 		return nil, err
@@ -145,74 +132,46 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
-	out := &Outputs{}
-
-	if args.ArgoCd != nil {
-		capability, err := awseks.NewCapability(ctx, fmt.Sprintf("%s-argocd", name), &awseks.CapabilityArgs{
-			ClusterName:             cluster.Name,
-			CapabilityName:          pulumi.String("argocd"),
-			Type:                    pulumi.String("ARGOCD"),
-			RoleArn:                 args.ArgoCd.RoleArn,
-			DeletePropagationPolicy: pulumi.String("RETAIN"),
-			Configuration: &awseks.CapabilityConfigurationArgs{
-				ArgoCd: &awseks.CapabilityConfigurationArgoCdArgs{
-					Namespace: pulumi.String("argocd"),
-					AwsIdc: &awseks.CapabilityConfigurationArgoCdAwsIdcArgs{
-						IdcInstanceArn: pulumi.String(args.ArgoCd.IdcInstanceArn),
-						IdcRegion:      pulumi.String(args.ArgoCd.IdcRegion),
-					},
-					RbacRoleMappings: awseks.CapabilityConfigurationArgoCdRbacRoleMappingArray{
-						&awseks.CapabilityConfigurationArgoCdRbacRoleMappingArgs{
-							Role: pulumi.String("ADMIN"),
-							Identities: awseks.CapabilityConfigurationArgoCdRbacRoleMappingIdentityArray{
-								&awseks.CapabilityConfigurationArgoCdRbacRoleMappingIdentityArgs{
-									Id:   pulumi.String(args.ArgoCd.AdminGroupId),
-									Type: pulumi.String("SSO_GROUP"),
-								},
+	capability, err := awseks.NewCapability(ctx, fmt.Sprintf("%s-argocd", name), &awseks.CapabilityArgs{
+		ClusterName:             cluster.Name,
+		CapabilityName:          pulumi.String("argocd"),
+		Type:                    pulumi.String("ARGOCD"),
+		RoleArn:                 args.ArgoCd.RoleArn,
+		DeletePropagationPolicy: pulumi.String("RETAIN"),
+		Configuration: &awseks.CapabilityConfigurationArgs{
+			ArgoCd: &awseks.CapabilityConfigurationArgoCdArgs{
+				Namespace: pulumi.String("argocd"),
+				AwsIdc: &awseks.CapabilityConfigurationArgoCdAwsIdcArgs{
+					IdcInstanceArn: pulumi.String(args.ArgoCd.IdcInstanceArn),
+					IdcRegion:      pulumi.String(args.ArgoCd.IdcRegion),
+				},
+				RbacRoleMappings: awseks.CapabilityConfigurationArgoCdRbacRoleMappingArray{
+					&awseks.CapabilityConfigurationArgoCdRbacRoleMappingArgs{
+						Role: pulumi.String("ADMIN"),
+						Identities: awseks.CapabilityConfigurationArgoCdRbacRoleMappingIdentityArray{
+							&awseks.CapabilityConfigurationArgoCdRbacRoleMappingIdentityArgs{
+								Id:   pulumi.String(args.ArgoCd.AdminGroupId),
+								Type: pulumi.String("SSO_GROUP"),
 							},
 						},
 					},
 				},
 			},
-			Tags: tags.Name(fmt.Sprintf("%s-argocd", name)),
-		}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
-		if err != nil {
-			return nil, err
-		}
-
-		_, err = awseks.NewAccessPolicyAssociation(ctx, fmt.Sprintf("%s-argocd-cluster-admin", name), &awseks.AccessPolicyAssociationArgs{
-			ClusterName:  cluster.Name,
-			PrincipalArn: args.ArgoCd.RoleArn,
-			PolicyArn:    pulumi.String(clusterAdminPolicyArn),
-			AccessScope:  &awseks.AccessPolicyAssociationAccessScopeArgs{Type: pulumi.String("cluster")},
-		}, append(opts, pulumi.DependsOn([]pulumi.Resource{capability}))...)
-		if err != nil {
-			return nil, err
-		}
-
-		out.ArgoCdServerUrl = capability.Configuration.ArgoCd().ServerUrl().Elem()
+		},
+		Tags: tags.Name(fmt.Sprintf("%s-argocd", name)),
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{nodeGroup}))...)
+	if err != nil {
+		return nil, err
 	}
 
-	if args.ArgoCdRoleArn != nil {
-		accessEntry, err := awseks.NewAccessEntry(ctx, fmt.Sprintf("%s-argocd-access-entry", name), &awseks.AccessEntryArgs{
-			ClusterName:  cluster.Name,
-			PrincipalArn: args.ArgoCdRoleArn,
-			Type:         pulumi.String("STANDARD"),
-			Tags:         tags.Name(fmt.Sprintf("%s-argocd-access-entry", name)),
-		}, opts...)
-		if err != nil {
-			return nil, err
-		}
-
-		_, err = awseks.NewAccessPolicyAssociation(ctx, fmt.Sprintf("%s-argocd-cluster-admin", name), &awseks.AccessPolicyAssociationArgs{
-			ClusterName:  cluster.Name,
-			PrincipalArn: args.ArgoCdRoleArn,
-			PolicyArn:    pulumi.String(clusterAdminPolicyArn),
-			AccessScope:  &awseks.AccessPolicyAssociationAccessScopeArgs{Type: pulumi.String("cluster")},
-		}, append(opts, pulumi.DependsOn([]pulumi.Resource{accessEntry}))...)
-		if err != nil {
-			return nil, err
-		}
+	_, err = awseks.NewAccessPolicyAssociation(ctx, fmt.Sprintf("%s-argocd-cluster-admin", name), &awseks.AccessPolicyAssociationArgs{
+		ClusterName:  cluster.Name,
+		PrincipalArn: args.ArgoCd.RoleArn,
+		PolicyArn:    pulumi.String(clusterAdminPolicyArn),
+		AccessScope:  &awseks.AccessPolicyAssociationAccessScopeArgs{Type: pulumi.String("cluster")},
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{capability}))...)
+	if err != nil {
+		return nil, err
 	}
 
 	// Kubeconfig with aws CLI token auth (no static credentials stored)
@@ -249,18 +208,21 @@ users:
 `, ca, endpoint, clusterName, clusterName, clusterName, clusterName, clusterName), nil
 		}).(pulumi.StringOutput)
 
-	out.ClusterName = cluster.Name
-	out.ClusterArn = cluster.Arn
-	out.ClusterEndpoint = cluster.Endpoint
-	out.ClusterCertificateAuthority = cluster.CertificateAuthority.Data().Elem()
-	out.OidcProviderArn = oidcProvider.Arn
-	out.ClusterSecurityGroupId = cluster.VpcConfig.ClusterSecurityGroupId().Elem()
-	out.Kubeconfig = kubeconfig
+	out := &Outputs{
+		ClusterName:                 cluster.Name,
+		ClusterArn:                  cluster.Arn,
+		ClusterEndpoint:             cluster.Endpoint,
+		ClusterCertificateAuthority: cluster.CertificateAuthority.Data().Elem(),
+		OidcProviderArn:             oidcProvider.Arn,
+		ClusterSecurityGroupId:      cluster.VpcConfig.ClusterSecurityGroupId().Elem(),
+		ArgoCdServerUrl:             capability.Configuration.ArgoCd().ServerUrl().Elem(),
+		Kubeconfig:                  kubeconfig,
+	}
 	return out, nil
 }
 
-func roleTags(resourceName string, role ClusterRole) pulumi.StringMap {
+func roleTags(resourceName string) pulumi.StringMap {
 	t := tags.Name(resourceName)
-	t["ClusterRole"] = pulumi.String(string(role))
+	t["ClusterRole"] = pulumi.String("ops")
 	return t
 }
