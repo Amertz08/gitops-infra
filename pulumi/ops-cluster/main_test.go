@@ -176,8 +176,8 @@ func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 	if len(clusters) != 1 {
 		t.Fatalf("want 1 cluster, got %d", len(clusters))
 	}
-	if got := input(clusters[0], "name").StringValue(); got != "ops" {
-		t.Errorf("cluster name = %q, want ops", got)
+	if got := input(clusters[0], "name").StringValue(); got != "ops-cluster" {
+		t.Errorf("cluster name = %q, want ops-cluster", got)
 	}
 	if got := objectOf(t, input(clusters[0], "tags"))["ClusterRole"].StringValue(); got != "ops" {
 		t.Errorf("ClusterRole tag = %q, want ops", got)
@@ -326,13 +326,13 @@ func TestClusterArnSsmParameter(t *testing.T) {
 		t.Fatalf("want 1 SSM parameter, got %d", len(params))
 	}
 	p := params[0]
-	if got := input(p, "name").StringValue(); got != "/ops/arn" {
-		t.Errorf("name = %q, want /ops/arn", got)
+	if got := input(p, "name").StringValue(); got != "/ops-cluster/arn" {
+		t.Errorf("name = %q, want /ops-cluster/arn", got)
 	}
 	if got := input(p, "type").StringValue(); got != "String" {
 		t.Errorf("type = %q, want String", got)
 	}
-	want := "arn:aws:eks:us-east-1:111122223333:cluster/ops"
+	want := "arn:aws:eks:us-east-1:111122223333:cluster/ops-cluster"
 	if got := input(p, "insecureValue").StringValue(); got != want {
 		t.Errorf("insecureValue = %q, want %q", got, want)
 	}

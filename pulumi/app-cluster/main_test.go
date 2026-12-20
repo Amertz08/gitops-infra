@@ -174,8 +174,8 @@ func sameSet(got map[string]bool, want ...string) bool {
 
 func TestClusterArnSsmParameter(t *testing.T) {
 	for _, tc := range []struct{ stack, name string }{
-		{"qa", "qa-apps"},
-		{"prod", "prod-apps"},
+		{"qa", "qa-apps-cluster"},
+		{"prod", "prod-apps-cluster"},
 	} {
 		t.Run(tc.stack, func(t *testing.T) {
 			params := ofType(runStack(t, tc.stack), ssmParamType)
@@ -214,8 +214,8 @@ func TestClusterIsPrivateWithPodIdentity(t *testing.T) {
 			if len(clusters) != 1 {
 				t.Fatalf("want 1 cluster, got %d", len(clusters))
 			}
-			if got := input(clusters[0], "name").StringValue(); got != tc.name {
-				t.Errorf("cluster name = %q, want %q", got, tc.name)
+			if got := input(clusters[0], "name").StringValue(); got != tc.name+"-cluster" {
+				t.Errorf("cluster name = %q, want %q", got, tc.name+"-cluster")
 			}
 			if got := objectOf(t, input(clusters[0], "tags"))["ClusterRole"].StringValue(); got != "apps" {
 				t.Errorf("ClusterRole tag = %q, want apps", got)

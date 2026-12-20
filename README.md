@@ -10,7 +10,7 @@ GitOps infrastructure repository.
 | `pulumi/ops-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the ops cluster, plus the Argo CD capability role |
 | `pulumi/app-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the qa-apps and prod-apps clusters |
 | `pulumi/ops-cluster/` | Pulumi Go IaC — EKS ops cluster and its NLBs |
-| `pulumi/app-cluster/` | Pulumi Go IaC — EKS qa-apps and prod-apps clusters and their NLBs |
+| `pulumi/app-cluster/` | Pulumi Go IaC — EKS qa-apps-cluster and prod-apps-cluster clusters and their NLBs |
 | `apps/` | Team application workloads |
 | `.claude/skills/` | Claude Code skills for this repo |
 
@@ -135,9 +135,9 @@ Teardown: run `pulumi destroy` on `prod` and `qa` (in `pulumi/app-cluster/`) bef
 
 | Stack | VPC CIDR | EKS cluster | Notes |
 |-------|----------|-------------|-------|
-| ops | 10.0.0.0/16 | `ops` (ops role: Argo CD, observability, CI/CD) | owns TGW + Client VPN |
-| qa | 10.1.0.0/16 | `qa-apps` (apps role: team workloads) | attaches to TGW |
-| prod | 10.2.0.0/16 | `prod-apps` (apps role: team workloads) | attaches to TGW |
+| ops | 10.0.0.0/16 | `ops-cluster` (ops role: Argo CD, observability, CI/CD) | owns TGW + Client VPN |
+| qa | 10.1.0.0/16 | `qa-apps-cluster` (apps role: team workloads) | attaches to TGW |
+| prod | 10.2.0.0/16 | `prod-apps-cluster` (apps role: team workloads) | attaches to TGW |
 
 Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy); target group ARNs are stack outputs for TargetGroupBinding. The NLBs belong to the cluster stacks, so their DNS names and target group ARNs change when a cluster is recreated.
 
