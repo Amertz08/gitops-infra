@@ -7,7 +7,7 @@ GitOps infrastructure repository.
 | Directory | Purpose |
 |---|---|
 | `pulumi/networking/` | Pulumi Go IaC — VPCs, Transit Gateway, Client VPN |
-| `pulumi/ops-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the ops cluster, plus the Argo CD capability role |
+| `pulumi/ops-cluster-iam/` | Pulumi Go IaC — EKS cluster and node roles for the ops cluster, plus the Argo CD capability role |
 | `pulumi/app-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the qa-apps and prod-apps clusters |
 | `pulumi/ops-cluster/` | Pulumi Go IaC — EKS ops cluster and its NLBs |
 | `pulumi/app-cluster/` | Pulumi Go IaC — EKS qa-apps-cluster and prod-apps-cluster clusters and their NLBs |
@@ -139,7 +139,7 @@ Teardown: run `pulumi destroy` on `prod` and `qa` (in `pulumi/app-cluster/`) bef
 | qa | 10.1.0.0/16 | `qa-apps-cluster` (apps role: team workloads) | attaches to TGW |
 | prod | 10.2.0.0/16 | `prod-apps-cluster` (apps role: team workloads) | attaches to TGW |
 
-Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy); target group ARNs are stack outputs for TargetGroupBinding. The NLBs belong to the cluster stacks, so their DNS names and target group ARNs change when a cluster is recreated.
+Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy). On the ops cluster the target groups are instance targets on the Envoy Gateway NodePorts (public Gateway 30080/30443, private Gateway 31080/31443), and the node group's Auto Scaling group registers every node; on qa and prod the target group ARNs are stack outputs for TargetGroupBinding. The NLBs belong to the cluster stacks, so their DNS names and target group ARNs change when a cluster is recreated.
 
 Retrieve the ops cluster kubeconfig after the ops cluster stack deploys:
 
