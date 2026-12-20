@@ -1,0 +1,31 @@
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: in-cluster
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true,Prune=false,Delete=false
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ops-cluster-parameter-store
+  target:
+    name: in-cluster
+    creationPolicy: Orphan
+    template:
+      engineVersion: v2
+      type: Opaque
+      metadata:
+        labels:
+          argocd.argoproj.io/secret-type: cluster
+          gitops-infra/env: ops
+      data:
+        name: in-cluster
+        server: '{{ .arn }}'
+        project: default
+  data:
+    - secretKey: arn
+      remoteRef:
+        key: /ops-cluster/arn

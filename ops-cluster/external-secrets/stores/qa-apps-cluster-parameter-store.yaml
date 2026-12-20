@@ -1,0 +1,13 @@
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: qa-apps-cluster-parameter-store
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  provider:
+    aws:
+      service: ParameterStore
+      region: us-east-1
+      role: arn:aws:iam::111122223333:role/qa-apps-external-secrets-role-0000000

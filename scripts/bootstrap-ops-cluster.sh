@@ -48,8 +48,6 @@ metadata:
   labels:
     argocd.argoproj.io/secret-type: cluster
     gitops-infra/env: ops
-  annotations:
-    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 type: Opaque
 stringData:
   name: ${SECRET_NAME}

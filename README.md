@@ -166,15 +166,7 @@ export KUBECONFIG=~/.kube/ops-config
 # 2. Register the ops cluster (reads its ARN from SSM /ops-cluster/arn)
 ../../scripts/bootstrap-ops-cluster.sh
 
-# 3. Register the remote clusters (qa and prod)
-for c in qa:app-cluster:qa-apps prod:app-cluster:prod-apps; do
-  IFS=: read -r stack project name <<<"$c"
-  kubectl -n argocd create secret generic "$name" \
-    --from-literal=name="$name" \
-    --from-literal=server="$(pulumi -C "../$project" stack output clusterArn --stack "$stack")" \
-    --from-literal=project=default
-  kubectl -n argocd label secret "$name" argocd.argoproj.io/secret-type=cluster
-done
+# 3. qa and prod register automatically: Argo deploys External Secrets, which creates their cluster secrets from SSM
 ```
 
 ## Accessing the Argo CD UI

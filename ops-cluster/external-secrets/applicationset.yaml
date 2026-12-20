@@ -1,0 +1,62 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: ops-cluster-external-secrets
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            gitops-infra/env: ops
+  template:
+    metadata:
+      name: ops-cluster-external-secrets-operator
+    spec:
+      project: default
+      sources:
+        - repoURL: https://charts.external-secrets.io
+          chart: external-secrets
+          targetRevision: 3.0.0
+          helm:
+            releaseName: external-secrets
+            valuesObject:
+              serviceAccount:
+                name: external-secrets
+        - repoURL: https://github.com/Amertz08/gitops-infra.git
+          targetRevision: main
+          path: ops-cluster/external-secrets/stores
+        - repoURL: https://github.com/Amertz08/gitops-infra.git
+          targetRevision: main
+          path: ops-cluster/external-secrets/clusters
+      destination:
+        name: '{{.name}}'
+        namespace: external-secrets
+      ignoreDifferences:
+        - group: admissionregistration.k8s.io
+          kind: ValidatingWebhookConfiguration
+          jqPathExpressions:
+            - .webhooks[]?.clientConfig.caBundle
+        - kind: Secret
+          name: external-secrets-webhook
+          namespace: external-secrets
+          jsonPointers:
+            - /data
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+          - RespectIgnoreDifferences=true
+        retry:
+          limit: 5
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
