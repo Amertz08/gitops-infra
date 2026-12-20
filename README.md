@@ -163,8 +163,11 @@ cd pulumi/ops-cluster
 pulumi stack output kubeconfig --show-secrets --stack ops > ~/.kube/ops-config
 export KUBECONFIG=~/.kube/ops-config
 
-# 2. Register the clusters (ops is local, qa and prod are remote)
-for c in ops:ops-cluster:in-cluster qa:app-cluster:qa-apps prod:app-cluster:prod-apps; do
+# 2. Register the ops cluster (reads its ARN from SSM /ops-cluster/arn)
+../../scripts/bootstrap-ops-cluster.sh
+
+# 3. Register the remote clusters (qa and prod)
+for c in qa:app-cluster:qa-apps prod:app-cluster:prod-apps; do
   IFS=: read -r stack project name <<<"$c"
   kubectl -n argocd create secret generic "$name" \
     --from-literal=name="$name" \
