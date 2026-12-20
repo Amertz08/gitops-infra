@@ -8,6 +8,7 @@ GitOps infrastructure repository.
 |---|---|
 | `pulumi/networking/` | Pulumi Go IaC — VPCs, Transit Gateway, Client VPN |
 | `pulumi/ops-cluster-iam/` | Pulumi Go IaC — EKS cluster and node roles for the ops cluster, plus the Argo CD capability role |
+| `pulumi/ops-cluster-observability/` | Pulumi Go IaC — ops cluster observability data stores: Loki S3 buckets and Pod Identity role, Grafana RDS PostgreSQL |
 | `pulumi/app-cluster-iam/` | Pulumi Go IaC — EKS cluster, node and LBC roles for the qa-apps and prod-apps clusters |
 | `pulumi/ops-cluster/` | Pulumi Go IaC — EKS ops cluster and its NLBs |
 | `pulumi/app-cluster/` | Pulumi Go IaC — EKS qa-apps-cluster and prod-apps-cluster clusters and their NLBs |
@@ -86,7 +87,7 @@ images:
 
 ## Provisioning AWS infrastructure
 
-The underlying network (VPCs, Transit Gateway, Client VPN) is managed by the Pulumi project in `pulumi/networking/`. The cluster IAM roles live in `pulumi/ops-cluster-iam/` and `pulumi/app-cluster-iam/`, and the EKS clusters in `pulumi/ops-cluster/` and `pulumi/app-cluster/`. Run networking, then both IAM projects, then both cluster projects, before the cluster bootstrap steps below.
+The underlying network (VPCs, Transit Gateway, Client VPN) is managed by the Pulumi project in `pulumi/networking/`. The cluster IAM roles live in `pulumi/ops-cluster-iam/` and `pulumi/app-cluster-iam/`, the ops cluster's observability data stores (Loki buckets and role, Grafana database) in `pulumi/ops-cluster-observability/`, and the EKS clusters in `pulumi/ops-cluster/` and `pulumi/app-cluster/`. Run networking, then both IAM projects, then `ops-cluster-observability`, then both cluster projects, before the cluster bootstrap steps below.
 
 Three stacks — `ops`, `qa`, `prod` — must be deployed in order:
 
@@ -118,10 +119,11 @@ pulumi stack output vpnClientConfig --show-secrets > ~/.config/vpn/gitops-ops.ov
 
 ### Clusters
 
-The cluster IAM roles deploy from `pulumi/ops-cluster-iam/` (`ops`) and `pulumi/app-cluster-iam/` (`qa`, `prod`) after networking and before the cluster projects. They are separate from the cluster stacks so the EKS clusters can be destroyed and recreated without deleting the roles they reference. Update `ops-cluster:networkingStackRef` and `ops-cluster:iamStackRef` in `pulumi/ops-cluster/Pulumi.ops.yaml`, and `app-cluster:networkingStackRef`, `app-cluster:iamStackRef` and `app-cluster:opsIamStackRef` in `pulumi/app-cluster/Pulumi.<stack>.yaml`, to your Pulumi org.
+The cluster IAM roles deploy from `pulumi/ops-cluster-iam/` (`ops`) and `pulumi/app-cluster-iam/` (`qa`, `prod`) after networking and before the cluster projects. They are separate from the cluster stacks so the EKS clusters can be destroyed and recreated without deleting the roles they reference. Update `ops-cluster:networkingStackRef`, `ops-cluster:iamStackRef` and `ops-cluster:observabilityStackRef` in `pulumi/ops-cluster/Pulumi.ops.yaml`, `ops-cluster-observability:networkingStackRef` in `pulumi/ops-cluster-observability/Pulumi.ops.yaml`, and `app-cluster:networkingStackRef`, `app-cluster:iamStackRef` and `app-cluster:opsIamStackRef` in `pulumi/app-cluster/Pulumi.<stack>.yaml`, to your Pulumi org.
 
 ```bash
 cd pulumi/ops-cluster-iam  && pulumi stack select ops  && pulumi up
+cd pulumi/ops-cluster-observability && pulumi stack select ops && pulumi up
 cd pulumi/app-cluster-iam  && pulumi stack select qa   && pulumi up
 cd pulumi/app-cluster-iam  && pulumi stack select prod && pulumi up
 cd pulumi/ops-cluster
@@ -131,7 +133,7 @@ pulumi stack select qa   && pulumi up
 pulumi stack select prod && pulumi up
 ```
 
-Teardown: run `pulumi destroy` on `prod` and `qa` (in `pulumi/app-cluster/`) before `ops` (in `pulumi/ops-cluster/`), because the apps clusters grant the ops Argo CD role access. Destroying a cluster stack leaves its IAM roles in place; destroy an IAM stack only after its clusters are gone.
+Teardown: run `pulumi destroy` on `prod` and `qa` (in `pulumi/app-cluster/`) before `ops` (in `pulumi/ops-cluster/`), because the apps clusters grant the ops Argo CD role access. Destroying a cluster stack leaves its IAM roles in place; destroy an IAM stack only after its clusters are gone. Destroy the observability stack only after `ops-cluster`; its RDS instance has deletion protection, so turn protection off first.
 
 | Stack | VPC CIDR | EKS cluster | Notes |
 |-------|----------|-------------|-------|

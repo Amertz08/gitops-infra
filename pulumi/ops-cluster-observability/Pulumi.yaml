@@ -1,0 +1,3 @@
+name: ops-cluster-observability
+runtime: go
+description: Observability data stores for the ops EKS cluster (Loki S3 buckets and Pod Identity role, Grafana RDS PostgreSQL) — survive cluster destroy/recreate

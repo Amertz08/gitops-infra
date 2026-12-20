@@ -4,4 +4,3 @@ config:
     tags:
       Environment: ops
       ManagedBy: Pulumi
-  ops-cluster-iam:networkingStackRef: Amertz08/networking/ops

@@ -6,8 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/adammertz/gitops-infra/pulumi/ops-cluster-iam/pkg/roles"
-	"github.com/adammertz/gitops-infra/pulumi/ops-cluster-iam/pkg/tags"
+	"github.com/adammertz/gitops-infra/pulumi/ops-cluster-observability/pkg/tags"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/s3"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -24,6 +23,19 @@ type Outputs struct {
 	RoleArn          pulumi.StringOutput
 	ChunksBucketName pulumi.StringOutput
 	RulerBucketName  pulumi.StringOutput
+}
+
+// podIdentityTrustPolicy is the trust policy of every role assumed through EKS Pod Identity.
+func podIdentityTrustPolicy() (string, error) {
+	b, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{map[string]any{
+			"Effect":    "Allow",
+			"Principal": map[string]any{"Service": "pods.eks.amazonaws.com"},
+			"Action":    []string{"sts:AssumeRole", "sts:TagSession"},
+		}},
+	})
+	return string(b), err
 }
 
 // BucketName returns the deterministic name of a Loki bucket of the given kind ("chunks" or "ruler").
@@ -58,7 +70,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		buckets[kind] = bucket
 	}
 
-	trust, err := roles.PodIdentityTrustPolicy()
+	trust, err := podIdentityTrustPolicy()
 	if err != nil {
 		return nil, err
 	}

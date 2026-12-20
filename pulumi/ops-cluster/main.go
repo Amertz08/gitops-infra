@@ -47,7 +47,6 @@ type clusterIam struct {
 	ref                         *pulumi.StackReference
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
 	externalSecretsRoleArn      pulumi.StringOutput
-	lokiRoleArn                 pulumi.StringOutput
 	ebsCsiDriverRoleArn         pulumi.StringOutput
 
 	karpenterControllerRoleArn, karpenterNodeRoleArn pulumi.StringOutput
@@ -65,12 +64,26 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 		clusterRoleArn:         stringOutput(ref, "clusterRoleArn"),
 		nodeRoleArn:            stringOutput(ref, "nodeRoleArn"),
 		externalSecretsRoleArn: stringOutput(ref, "externalSecretsRoleArn"),
-		lokiRoleArn:            stringOutput(ref, "lokiRoleArn"),
 		ebsCsiDriverRoleArn:    stringOutput(ref, "ebsCsiDriverRoleArn"),
 
 		karpenterControllerRoleArn: stringOutput(ref, "karpenterControllerRoleArn"),
 		karpenterNodeRoleArn:       stringOutput(ref, "karpenterNodeRoleArn"),
 	}, nil
+}
+
+// clusterObservability is what the ops cluster stack reads from the ops-cluster-observability stack that owns Loki's storage and role.
+type clusterObservability struct {
+	lokiRoleArn pulumi.StringOutput
+}
+
+func readObservability(ctx *pulumi.Context, cfg *config.Config) (*clusterObservability, error) {
+	ref, err := pulumi.NewStackReference(ctx, "observability-stack", &pulumi.StackReferenceArgs{
+		Name: pulumi.String(cfg.Require("observabilityStackRef")),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &clusterObservability{lokiRoleArn: stringOutput(ref, "lokiRoleArn")}, nil
 }
 
 // internalDns is what the ops cluster stack reads from the dns stack that owns the ops.internal private zone.
@@ -139,6 +152,10 @@ func deployOps(ctx *pulumi.Context) error {
 	if err != nil {
 		return err
 	}
+	obs, err := readObservability(ctx, cfg)
+	if err != nil {
+		return err
+	}
 	dns, err := readDns(ctx, cfg)
 	if err != nil {
 		return err
@@ -164,7 +181,7 @@ func deployOps(ctx *pulumi.Context) error {
 		ClusterRoleArn:         iam.clusterRoleArn,
 		NodeRoleArn:            iam.nodeRoleArn,
 		ExternalSecretsRoleArn: iam.externalSecretsRoleArn,
-		LokiRoleArn:            iam.lokiRoleArn,
+		LokiRoleArn:            obs.lokiRoleArn,
 		EbsCsiDriverRoleArn:    iam.ebsCsiDriverRoleArn,
 		ArgoCd: eks.ArgoCdArgs{
 			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),

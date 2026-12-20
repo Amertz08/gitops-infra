@@ -98,15 +98,16 @@ func (m *recordingMocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, e
 
 func stackConfig() map[string]string {
 	return map[string]string{
-		"aws:region":                       "us-east-1",
-		"ops-cluster:eksInstanceType":      "m5.large",
-		"ops-cluster:eksNodeCount":         "2",
-		"ops-cluster:networkingStackRef":   "org/networking/ops",
-		"ops-cluster:iamStackRef":          "org/ops-cluster-iam/ops",
-		"ops-cluster:dnsStackRef":          "org/dns/ops",
-		"ops-cluster:argocdIdcInstanceArn": "arn:aws:sso:::instance/ssoins-72232d93522832a8",
-		"ops-cluster:argocdIdcRegion":      "us-east-1",
-		"ops-cluster:argocdAdminGroupId":   "d4980448-70e1-70f7-be68-c0ba71b75f2f",
+		"aws:region":                        "us-east-1",
+		"ops-cluster:eksInstanceType":       "m5.large",
+		"ops-cluster:eksNodeCount":          "2",
+		"ops-cluster:networkingStackRef":    "org/networking/ops",
+		"ops-cluster:iamStackRef":           "org/ops-cluster-iam/ops",
+		"ops-cluster:observabilityStackRef": "org/ops-cluster-observability/ops",
+		"ops-cluster:dnsStackRef":           "org/dns/ops",
+		"ops-cluster:argocdIdcInstanceArn":  "arn:aws:sso:::instance/ssoins-72232d93522832a8",
+		"ops-cluster:argocdIdcRegion":       "us-east-1",
+		"ops-cluster:argocdAdminGroupId":    "d4980448-70e1-70f7-be68-c0ba71b75f2f",
 	}
 }
 
@@ -138,8 +139,14 @@ func iamOutputs() resource.PropertyMap {
 		"externalSecretsRoleArn":     "arn:aws:iam::111122223333:role/ops-external-secrets-role",
 		"karpenterControllerRoleArn": karpenterControllerRoleArn,
 		"karpenterNodeRoleArn":       karpenterNodeRoleArn,
-		"lokiRoleArn":                "arn:aws:iam::111122223333:role/ops-loki-role",
 		"ebsCsiDriverRoleArn":        "arn:aws:iam::111122223333:role/ops-ebs-csi-driver-role",
+	})
+}
+
+// observabilityOutputs mirrors what the ops-cluster-observability stack exports.
+func observabilityOutputs() resource.PropertyMap {
+	return resource.NewPropertyMapFromMap(map[string]interface{}{
+		"lokiRoleArn": "arn:aws:iam::111122223333:role/ops-loki-role",
 	})
 }
 
@@ -159,9 +166,10 @@ func runStack(t *testing.T) []pulumi.MockResourceArgs {
 	}
 	t.Setenv("PULUMI_CONFIG", string(raw))
 	m := &recordingMocks{stackOutputs: map[string]resource.PropertyMap{
-		"networking-stack": networkingOutputs(),
-		"iam-stack":        iamOutputs(),
-		"dns-stack":        dnsOutputs(),
+		"networking-stack":    networkingOutputs(),
+		"iam-stack":           iamOutputs(),
+		"dns-stack":           dnsOutputs(),
+		"observability-stack": observabilityOutputs(),
 	}}
 	if err := pulumi.RunErr(program, pulumi.WithMocks("ops-cluster", "ops", m)); err != nil {
 		t.Fatalf("ops stack: %v", err)
@@ -832,8 +840,8 @@ func TestOpsStackReferences(t *testing.T) {
 	for _, r := range ofType(rs, stackRefType) {
 		refs = append(refs, r.Name)
 	}
-	if !sameSet(map[string]bool{"networking-stack": true, "iam-stack": true, "dns-stack": true}, refs...) || len(refs) != 3 {
-		t.Errorf("stack references = %v, want exactly networking-stack, iam-stack and dns-stack", refs)
+	if !sameSet(map[string]bool{"networking-stack": true, "iam-stack": true, "dns-stack": true, "observability-stack": true}, refs...) || len(refs) != 4 {
+		t.Errorf("stack references = %v, want exactly networking-stack, iam-stack, dns-stack and observability-stack", refs)
 	}
 }
 

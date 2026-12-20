@@ -6,6 +6,7 @@ config:
       ManagedBy: Pulumi
   ops-cluster:networkingStackRef: Amertz08/networking/ops
   ops-cluster:iamStackRef: Amertz08/ops-cluster-iam/ops
+  ops-cluster:observabilityStackRef: Amertz08/ops-cluster-observability/ops
   ops-cluster:dnsStackRef: Amertz08/dns/ops
   ops-cluster:eksInstanceType: t3.large
   ops-cluster:eksNodeCount: 3

@@ -6,7 +6,7 @@ package grafanadb
 import (
 	"fmt"
 
-	"github.com/adammertz/gitops-infra/pulumi/ops-cluster-iam/pkg/tags"
+	"github.com/adammertz/gitops-infra/pulumi/ops-cluster-observability/pkg/tags"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/rds"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ssm"
