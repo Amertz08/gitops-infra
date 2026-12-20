@@ -21,8 +21,6 @@ func program(ctx *pulumi.Context) error {
 	}
 	ctx.Export("clusterRoleArn", out.ClusterRoleArn)
 	ctx.Export("nodeRoleArn", out.NodeRoleArn)
-	ctx.Export("lbcRoleArn", out.LbcRoleArn)
-	ctx.Export("lbcRoleName", out.LbcRoleName)
 	ctx.Export("argocdCapabilityRoleArn", out.ArgoCdRoleArn)
 	ctx.Export("externalSecretsRoleArn", out.ExternalSecretsRoleArn)
 	return nil

@@ -47,6 +47,8 @@ type Outputs struct {
 	OidcProviderArn             pulumi.StringOutput
 	// ClusterSecurityGroupId is the EKS-managed security group on the control plane ENIs, nodes and pods.
 	ClusterSecurityGroupId pulumi.StringOutput
+	// NodeGroupAsgName is the Auto Scaling group behind the managed node group; NLB target groups attach to it.
+	NodeGroupAsgName pulumi.StringOutput
 	// ArgoCdServerUrl is the AWS-hosted Argo CD UI URL.
 	ArgoCdServerUrl pulumi.StringOutput
 	// Kubeconfig uses aws eks get-token for authentication (no static credentials).
@@ -244,6 +246,7 @@ users:
 		ClusterCertificateAuthority: cluster.CertificateAuthority.Data().Elem(),
 		OidcProviderArn:             oidcProvider.Arn,
 		ClusterSecurityGroupId:      cluster.VpcConfig.ClusterSecurityGroupId().Elem(),
+		NodeGroupAsgName:            nodeGroup.Resources.Index(pulumi.Int(0)).AutoscalingGroups().Index(pulumi.Int(0)).Name().Elem(),
 		ArgoCdServerUrl:             capability.Configuration.ArgoCd().ServerUrl().Elem(),
 		Kubeconfig:                  kubeconfig,
 	}

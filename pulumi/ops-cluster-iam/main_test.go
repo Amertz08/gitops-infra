@@ -77,7 +77,6 @@ func TestOpsClusterRoles(t *testing.T) {
 	wantPrincipals := map[string]string{
 		"ops-cluster-role":           "eks.amazonaws.com",
 		"ops-node-role":              "ec2.amazonaws.com",
-		"ops-lbc-role":               "pods.eks.amazonaws.com",
 		"ops-argocd-capability-role": "capabilities.eks.amazonaws.com",
 		"ops-external-secrets-role":  "pods.eks.amazonaws.com",
 	}

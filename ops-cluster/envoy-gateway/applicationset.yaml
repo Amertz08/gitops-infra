@@ -1,0 +1,45 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: ops-cluster-envoy-gateway
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            gitops-infra/env: ops
+  template:
+    metadata:
+      name: ops-cluster-envoy-gateway-controller
+    spec:
+      project: default
+      sources:
+        - repoURL: docker.io/envoyproxy
+          chart: gateway-helm
+          targetRevision: 1.10.1
+          helm:
+            releaseName: eg
+        - repoURL: https://github.com/Amertz08/gitops-infra.git
+          targetRevision: main
+          path: ops-cluster/envoy-gateway/gateways
+      destination:
+        name: '{{.name}}'
+        namespace: envoy-gateway-system
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m

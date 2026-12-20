@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,9 @@ const (
 	capabilityType        = "aws:eks/capability:Capability"
 	accessPolicyAssocType = "aws:eks/accessPolicyAssociation:AccessPolicyAssociation"
 	sgIngressType         = "aws:vpc/securityGroupIngressRule:SecurityGroupIngressRule"
+	sgEgressType          = "aws:vpc/securityGroupEgressRule:SecurityGroupEgressRule"
+	nodeGroupType         = "aws:eks/nodeGroup:NodeGroup"
+	asgAttachmentType     = "aws:autoscaling/attachment:Attachment"
 	nlbType               = "aws:lb/loadBalancer:LoadBalancer"
 	tgType                = "aws:lb/targetGroup:TargetGroup"
 	listenerType          = "aws:lb/listener:Listener"
@@ -42,6 +46,18 @@ func (m *recordingMocks) NewResource(args pulumi.MockResourceArgs) (string, reso
 	switch args.TypeToken {
 	case stackRefType:
 		outs = resource.PropertyMap{"outputs": resource.NewObjectProperty(m.stackOutputs[args.Name])}
+	case nodeGroupType:
+		outs["resources"] = resource.NewArrayProperty([]resource.PropertyValue{
+			resource.NewObjectProperty(resource.PropertyMap{
+				"autoscalingGroups": resource.NewArrayProperty([]resource.PropertyValue{
+					resource.NewObjectProperty(resource.PropertyMap{
+						"name": resource.NewStringProperty("eks-ops-nodes-asg"),
+					}),
+				}),
+			}),
+		})
+	case tgType:
+		outs["arn"] = resource.NewStringProperty("arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/" + args.Name + "/0123456789abcdef")
 	case clusterType:
 		outs["arn"] = resource.NewStringProperty("arn:aws:eks:us-east-1:111122223333:cluster/" + outs["name"].StringValue())
 		outs["endpoint"] = resource.NewStringProperty("https://example.eks")
@@ -94,8 +110,6 @@ func iamOutputs() resource.PropertyMap {
 	return resource.NewPropertyMapFromMap(map[string]interface{}{
 		"clusterRoleArn":          "arn:aws:iam::111122223333:role/ops-cluster-role",
 		"nodeRoleArn":             "arn:aws:iam::111122223333:role/ops-node-role",
-		"lbcRoleArn":              "arn:aws:iam::111122223333:role/ops-lbc-role",
-		"lbcRoleName":             "ops-lbc-role",
 		"argocdCapabilityRoleArn": opsCapabilityRoleArn,
 		"externalSecretsRoleArn":  "arn:aws:iam::111122223333:role/ops-external-secrets-role",
 	})
@@ -263,8 +277,8 @@ func TestOpsEachClusterHasPublicAndInternalNlb(t *testing.T) {
 	tgPorts := map[string]float64{}
 	for _, r := range tgs {
 		tgPorts[r.Name] = input(r, "port").NumberValue()
-		if got := input(r, "targetType").StringValue(); got != "ip" {
-			t.Errorf("%s targetType = %q, want ip", r.Name, got)
+		if got := input(r, "targetType").StringValue(); got != "instance" {
+			t.Errorf("%s targetType = %q, want instance", r.Name, got)
 		}
 		if got := input(r, "protocol").StringValue(); got != "TCP" {
 			t.Errorf("%s protocol = %q, want TCP", r.Name, got)
@@ -273,9 +287,13 @@ func TestOpsEachClusterHasPublicAndInternalNlb(t *testing.T) {
 			t.Errorf("%s preserveClientIp = %q, want false", r.Name, got)
 		}
 	}
-	for _, s := range []string{"pub", "int"} {
-		if tgPorts["ops-"+s+"-http"] != 10080 || tgPorts["ops-"+s+"-https"] != 10443 {
-			t.Errorf("%s target group ports = %v, want http 10080 and https 10443", s, tgPorts)
+	wantTgPorts := map[string]float64{
+		"ops-pub-http": 30080, "ops-pub-https": 30443,
+		"ops-int-http": 31080, "ops-int-https": 31443,
+	}
+	for name, want := range wantTgPorts {
+		if tgPorts[name] != want {
+			t.Errorf("target group %s port = %v, want %v (all: %v)", name, tgPorts[name], want, tgPorts)
 		}
 	}
 
@@ -308,15 +326,60 @@ func TestOpsEachClusterHasPublicAndInternalNlb(t *testing.T) {
 		t.Errorf("public NLB CIDRs = %v, want only 0.0.0.0/0", got)
 	}
 
-	pias := withPrefix(ofType(rs, podIdentityType), "ops-lbc-pod-identity")
-	if len(pias) != 1 {
-		t.Fatalf("want 1 pod identity association, got %d", len(pias))
+	attachments := ofType(rs, asgAttachmentType)
+	if len(attachments) != 4 {
+		t.Fatalf("want 4 ASG attachments, got %d", len(attachments))
 	}
-	if got := input(pias[0], "namespace").StringValue(); got != "kube-system" {
-		t.Errorf("namespace = %q, want kube-system", got)
+	attByName := map[string]pulumi.MockResourceArgs{}
+	for _, r := range attachments {
+		attByName[r.Name] = r
 	}
-	if got := input(pias[0], "serviceAccount").StringValue(); got != "aws-load-balancer-controller" {
-		t.Errorf("serviceAccount = %q, want aws-load-balancer-controller", got)
+	for _, s := range []string{"pub", "int"} {
+		for _, p := range []string{"http", "https"} {
+			a, ok := attByName["ops-"+s+"-"+p+"-asg"]
+			if !ok {
+				t.Errorf("missing ASG attachment ops-%s-%s-asg", s, p)
+				continue
+			}
+			if got := input(a, "autoscalingGroupName").StringValue(); got != "eks-ops-nodes-asg" {
+				t.Errorf("%s autoscalingGroupName = %q, want eks-ops-nodes-asg", a.Name, got)
+			}
+			wantArn := "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/ops-" + s + "-" + p + "/0123456789abcdef"
+			if got := input(a, "lbTargetGroupArn").StringValue(); got != wantArn {
+				t.Errorf("%s lbTargetGroupArn = %q, want %q", a.Name, got, wantArn)
+			}
+		}
+	}
+
+	portSet := func(rs []pulumi.MockResourceArgs) map[string]bool {
+		out := map[string]bool{}
+		for _, r := range rs {
+			from, to := input(r, "fromPort").NumberValue(), input(r, "toPort").NumberValue()
+			if from != to {
+				t.Errorf("%s fromPort %v != toPort %v", r.Name, from, to)
+			}
+			out[fmt.Sprint(from)] = true
+		}
+		return out
+	}
+	egress := ofType(rs, sgEgressType)
+	for _, c := range []struct {
+		scheme string
+		ports  []string
+	}{
+		{"pub", []string{"30080", "30443"}},
+		{"int", []string{"31080", "31443"}},
+	} {
+		if got := portSet(withPrefix(ingress, "ops-"+c.scheme+"-nlb-to-nodes-")); !sameSet(got, c.ports...) {
+			t.Errorf("%s node SG ingress ports = %v, want %v", c.scheme, got, c.ports)
+		}
+		if got := portSet(withPrefix(egress, "ops-"+c.scheme+"-nlb-out-")); !sameSet(got, c.ports...) {
+			t.Errorf("%s NLB SG egress ports = %v, want %v", c.scheme, got, c.ports)
+		}
+	}
+
+	if n := len(withPrefix(ofType(rs, podIdentityType), "ops-lbc")); n != 0 {
+		t.Errorf("want no ops-lbc pod identity associations, got %d", n)
 	}
 }
 
@@ -408,8 +471,8 @@ func TestOpsArgoCdCapability(t *testing.T) {
 
 func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 	rs := runStack(t)
-	if n := len(ofType(rs, podIdentityType)); n != 2 {
-		t.Fatalf("want 2 pod identity associations, got %d", n)
+	if n := len(ofType(rs, podIdentityType)); n != 1 {
+		t.Fatalf("want 1 pod identity association, got %d", n)
 	}
 	pias := withPrefix(ofType(rs, podIdentityType), "ops-external-secrets-pod-identity")
 	if len(pias) != 1 {
@@ -438,23 +501,15 @@ func TestClusterUsesExternalIamRoles(t *testing.T) {
 	if got := input(clusters[0], "roleArn").StringValue(); got != "arn:aws:iam::111122223333:role/ops-cluster-role" {
 		t.Errorf("cluster roleArn = %q", got)
 	}
-	nodeGroups := ofType(rs, "aws:eks/nodeGroup:NodeGroup")
+	nodeGroups := ofType(rs, nodeGroupType)
 	if len(nodeGroups) != 1 {
 		t.Fatalf("want 1 node group, got %d", len(nodeGroups))
 	}
 	if got := input(nodeGroups[0], "nodeRoleArn").StringValue(); got != "arn:aws:iam::111122223333:role/ops-node-role" {
 		t.Errorf("nodeRoleArn = %q", got)
 	}
-	lbcPolicies := ofType(rs, "aws:iam/rolePolicy:RolePolicy")
-	if len(lbcPolicies) != 1 {
-		t.Fatalf("want 1 LBC role policy, got %d", len(lbcPolicies))
-	}
-	if got := input(lbcPolicies[0], "role").StringValue(); got != "ops-lbc-role" {
-		t.Errorf("LBC policy role = %q, want ops-lbc-role", got)
-	}
-	pias := withPrefix(ofType(rs, podIdentityType), "ops-lbc-pod-identity")
-	if got := input(pias[0], "roleArn").StringValue(); got != "arn:aws:iam::111122223333:role/ops-lbc-role" {
-		t.Errorf("pod identity roleArn = %q", got)
+	if n := len(ofType(rs, "aws:iam/rolePolicy:RolePolicy")); n != 0 {
+		t.Errorf("ops-cluster stack creates %d inline role policies, want 0", n)
 	}
 }
 
@@ -487,10 +542,10 @@ func TestRejectsAppStacks(t *testing.T) {
 }
 
 func TestToStringRejectsMissingOutput(t *testing.T) {
-	if _, err := toString("lbcRoleArn", nil); err == nil {
+	if _, err := toString("nodeRoleArn", nil); err == nil {
 		t.Errorf("toString(nil) returned no error")
 	}
-	if got, err := toString("lbcRoleArn", "arn"); err != nil || got != "arn" {
+	if got, err := toString("nodeRoleArn", "arn"); err != nil || got != "arn" {
 		t.Errorf("toString(string) = %q, %v", got, err)
 	}
 }

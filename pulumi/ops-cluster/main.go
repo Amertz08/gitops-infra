@@ -45,7 +45,6 @@ func readNetwork(ctx *pulumi.Context, cfg *config.Config) (*network, error) {
 type clusterIam struct {
 	ref                         *pulumi.StackReference
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
-	lbcRoleArn, lbcRoleName     pulumi.StringOutput
 	externalSecretsRoleArn      pulumi.StringOutput
 }
 
@@ -60,8 +59,6 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 		ref:                    ref,
 		clusterRoleArn:         stringOutput(ref, "clusterRoleArn"),
 		nodeRoleArn:            stringOutput(ref, "nodeRoleArn"),
-		lbcRoleArn:             stringOutput(ref, "lbcRoleArn"),
-		lbcRoleName:            stringOutput(ref, "lbcRoleName"),
 		externalSecretsRoleArn: stringOutput(ref, "externalSecretsRoleArn"),
 	}, nil
 }
@@ -156,11 +153,9 @@ func deployOps(ctx *pulumi.Context) error {
 		VpcId:                  net.vpcId,
 		PublicSubnetIds:        net.publicSubnetIds,
 		PrivateSubnetIds:       net.privateSubnetIds,
-		ClusterName:            eksOut.ClusterName,
 		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
+		NodeAsgName:            eksOut.NodeGroupAsgName,
 		InternalAllowedCidrs:   internal,
-		LbControllerRoleArn:    iam.lbcRoleArn,
-		LbControllerRoleName:   iam.lbcRoleName,
 	})
 	if err != nil {
 		return err
@@ -181,8 +176,4 @@ func deployOps(ctx *pulumi.Context) error {
 func exportIngress(ctx *pulumi.Context, out *ingress.Outputs) {
 	ctx.Export("publicNlbDnsName", out.PublicNlbDnsName)
 	ctx.Export("internalNlbDnsName", out.InternalNlbDnsName)
-	ctx.Export("publicHttpTargetGroupArn", out.PublicHttpTargetGroupArn)
-	ctx.Export("publicHttpsTargetGroupArn", out.PublicHttpsTargetGroupArn)
-	ctx.Export("internalHttpTargetGroupArn", out.InternalHttpTargetGroupArn)
-	ctx.Export("internalHttpsTargetGroupArn", out.InternalHttpsTargetGroupArn)
 }
