@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -642,6 +643,30 @@ func TestOpsCertManagerAddon(t *testing.T) {
 	}
 	if !input(addons[0], "addonVersion").IsNull() {
 		t.Errorf("addonVersion is set, want unset (default for cluster version)")
+	}
+
+	raw := input(addons[0], "configurationValues").StringValue()
+	var got map[string]any
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Errorf("configurationValues %q: %v", raw, err)
+	} else {
+		sel := map[string]any{"nodeSelector": map[string]any{"workload": "infrastructure"}}
+		want := map[string]any{
+			"nodeSelector": map[string]any{"workload": "infrastructure"},
+			"cainjector":   sel,
+			"webhook":      sel,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("configurationValues = %s, want nodeSelector pinned for controller, cainjector and webhook", raw)
+		}
+	}
+
+	agents := withPrefix(ofType(rs, addonType), "ops-pod-identity-agent")
+	if len(agents) != 1 {
+		t.Fatalf("want 1 pod-identity-agent addon, got %d", len(agents))
+	}
+	if !input(agents[0], "configurationValues").IsNull() {
+		t.Errorf("pod-identity-agent configurationValues is set, want unset (DaemonSet)")
 	}
 }
 
