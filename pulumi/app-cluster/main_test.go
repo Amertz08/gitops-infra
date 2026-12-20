@@ -23,6 +23,7 @@ const (
 	podIdentityType       = "aws:eks/podIdentityAssociation:PodIdentityAssociation"
 	iamRoleType           = "aws:iam/role:Role"
 	stackRefType          = "pulumi:pulumi:StackReference"
+	ssmParamType          = "aws:ssm/parameter:Parameter"
 
 	opsCapabilityRoleArn = "arn:aws:iam::111122223333:role/ops-argocd-capability-role"
 	clusterAdminPolicy   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
@@ -169,6 +170,33 @@ func sameSet(got map[string]bool, want ...string) bool {
 		}
 	}
 	return true
+}
+
+func TestClusterArnSsmParameter(t *testing.T) {
+	for _, tc := range []struct{ stack, name string }{
+		{"qa", "qa-apps"},
+		{"prod", "prod-apps"},
+	} {
+		t.Run(tc.stack, func(t *testing.T) {
+			params := ofType(runStack(t, tc.stack), ssmParamType)
+			if len(params) != 1 {
+				t.Fatalf("want 1 SSM parameter, got %d", len(params))
+			}
+			p := params[0]
+			if got, want := input(p, "name").StringValue(), "/"+tc.name+"/arn"; got != want {
+				t.Errorf("name = %q, want %q", got, want)
+			}
+			if got := input(p, "type").StringValue(); got != "String" {
+				t.Errorf("type = %q, want String", got)
+			}
+			if got, want := input(p, "insecureValue").StringValue(), "arn:aws:eks:us-east-1:111122223333:cluster/"+tc.name; got != want {
+				t.Errorf("insecureValue = %q, want %q", got, want)
+			}
+			if !input(p, "value").IsNull() {
+				t.Errorf("value must be unset so the ARN is not stored as a secret")
+			}
+		})
+	}
 }
 
 func TestClusterIsPrivateWithPodIdentity(t *testing.T) {

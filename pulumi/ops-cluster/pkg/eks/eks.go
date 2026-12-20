@@ -6,6 +6,7 @@ import (
 	"github.com/adammertz/gitops-infra/pulumi/ops-cluster/pkg/tags"
 	awseks "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/eks"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ssm"
 	awsvpc "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/vpc"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
@@ -69,6 +70,19 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			BootstrapClusterCreatorAdminPermissions: pulumi.Bool(true),
 		},
 		Tags: roleTags(fmt.Sprintf("%s-cluster", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	// The cluster ARN is published to SSM for consumers outside Pulumi.
+	paramName := fmt.Sprintf("%s-arn-param", name)
+	_, err = ssm.NewParameter(ctx, paramName, &ssm.ParameterArgs{
+		Name:          pulumi.String(fmt.Sprintf("/%s/arn", name)),
+		Description:   pulumi.String(fmt.Sprintf("ARN of the %s EKS cluster", name)),
+		Type:          pulumi.String("String"),
+		InsecureValue: cluster.Arn,
+		Tags:          tags.Name(paramName),
 	}, opts...)
 	if err != nil {
 		return nil, err

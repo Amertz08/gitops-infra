@@ -22,6 +22,7 @@ const (
 	podIdentityType       = "aws:eks/podIdentityAssociation:PodIdentityAssociation"
 	iamRoleType           = "aws:iam/role:Role"
 	stackRefType          = "pulumi:pulumi:StackReference"
+	ssmParamType          = "aws:ssm/parameter:Parameter"
 
 	opsCapabilityRoleArn = "arn:aws:iam::111122223333:role/ops-argocd-capability-role"
 	clusterAdminPolicy   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
@@ -315,6 +316,28 @@ func TestOpsEachClusterHasPublicAndInternalNlb(t *testing.T) {
 	}
 	if got := input(pias[0], "serviceAccount").StringValue(); got != "aws-load-balancer-controller" {
 		t.Errorf("serviceAccount = %q, want aws-load-balancer-controller", got)
+	}
+}
+
+func TestClusterArnSsmParameter(t *testing.T) {
+	rs := runStack(t)
+	params := ofType(rs, ssmParamType)
+	if len(params) != 1 {
+		t.Fatalf("want 1 SSM parameter, got %d", len(params))
+	}
+	p := params[0]
+	if got := input(p, "name").StringValue(); got != "/ops/arn" {
+		t.Errorf("name = %q, want /ops/arn", got)
+	}
+	if got := input(p, "type").StringValue(); got != "String" {
+		t.Errorf("type = %q, want String", got)
+	}
+	want := "arn:aws:eks:us-east-1:111122223333:cluster/ops"
+	if got := input(p, "insecureValue").StringValue(); got != want {
+		t.Errorf("insecureValue = %q, want %q", got, want)
+	}
+	if !input(p, "value").IsNull() {
+		t.Errorf("value must be unset so the ARN is not stored as a secret")
 	}
 }
 
