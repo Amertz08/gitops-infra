@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: ops-cluster-cert-manager-resources
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            gitops-infra/env: ops
+  template:
+    metadata:
+      name: ops-cluster-cert-manager-issuers
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/Amertz08/gitops-infra.git
+        targetRevision: main
+        path: ops-cluster/cert-manager-resources/issuers
+      destination:
+        name: '{{.name}}'
+        namespace: cert-manager
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - ServerSideApply=true
+        retry:
+          limit: 5
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m
