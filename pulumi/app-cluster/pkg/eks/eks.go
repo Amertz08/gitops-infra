@@ -12,7 +12,7 @@ import (
 )
 
 type Args struct {
-	// Name is the EKS cluster name and the prefix for every resource created here.
+	// Name prefixes every resource created here; the EKS cluster itself is named "<Name>-cluster".
 	Name             string
 	VpcId            pulumi.StringInput
 	PrivateSubnetIds pulumi.StringArrayInput
@@ -43,10 +43,11 @@ const clusterAdminPolicyArn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSC
 
 func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Outputs, error) {
 	name := args.Name
+	eksName := fmt.Sprintf("%s-cluster", name)
 
 	// EKS cluster
-	cluster, err := awseks.NewCluster(ctx, fmt.Sprintf("%s-cluster", name), &awseks.ClusterArgs{
-		Name:    pulumi.String(name),
+	cluster, err := awseks.NewCluster(ctx, eksName, &awseks.ClusterArgs{
+		Name:    pulumi.String(eksName),
 		RoleArn: args.ClusterRoleArn,
 		VpcConfig: &awseks.ClusterVpcConfigArgs{
 			SubnetIds:             args.PrivateSubnetIds,
@@ -57,7 +58,7 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 			AuthenticationMode:                      pulumi.String("API_AND_CONFIG_MAP"),
 			BootstrapClusterCreatorAdminPermissions: pulumi.Bool(true),
 		},
-		Tags: roleTags(fmt.Sprintf("%s-cluster", name)),
+		Tags: roleTags(eksName),
 	}, opts...)
 	if err != nil {
 		return nil, err
@@ -66,8 +67,8 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	// The cluster ARN is published to SSM for consumers outside Pulumi.
 	paramName := fmt.Sprintf("%s-arn-param", name)
 	_, err = ssm.NewParameter(ctx, paramName, &ssm.ParameterArgs{
-		Name:          pulumi.String(fmt.Sprintf("/%s/arn", name)),
-		Description:   pulumi.String(fmt.Sprintf("ARN of the %s EKS cluster", name)),
+		Name:          pulumi.String(fmt.Sprintf("/%s/arn", eksName)),
+		Description:   pulumi.String(fmt.Sprintf("ARN of the %s EKS cluster", eksName)),
 		Type:          pulumi.String("String"),
 		InsecureValue: cluster.Arn,
 		Tags:          tags.Name(paramName),
