@@ -6,7 +6,8 @@ GitOps infrastructure repository.
 
 | Directory | Purpose |
 |---|---|
-| `pulumi/networking/` | Pulumi Go IaC — VPCs, Transit Gateway, Client VPN, EKS clusters |
+| `pulumi/networking/` | Pulumi Go IaC — VPCs, Transit Gateway, Client VPN |
+| `pulumi/clusters/` | Pulumi Go IaC — EKS clusters (ops, qa-apps, prod-apps) and their NLBs |
 | `apps/` | Team application workloads |
 | `.claude/skills/` | Claude Code skills for this repo |
 
@@ -82,7 +83,7 @@ images:
 
 ## Provisioning AWS infrastructure
 
-The underlying AWS resources (VPCs, Transit Gateway, Client VPN, EKS clusters) are managed by the Pulumi project in `pulumi/networking/`. Run this before the cluster bootstrap steps below.
+The underlying network (VPCs, Transit Gateway, Client VPN) is managed by the Pulumi project in `pulumi/networking/`; the EKS clusters live in `pulumi/clusters/`. Run both before the cluster bootstrap steps below.
 
 Three stacks — `ops`, `qa`, `prod` — must be deployed in order:
 
@@ -105,27 +106,41 @@ pulumi stack select qa   && pulumi up
 pulumi stack select prod && pulumi up
 ```
 
+Connect the Client VPN with the generated client config (CA, client cert and key for the operator; treat as a secret):
+
+```bash
+pulumi stack select ops
+pulumi stack output vpnClientConfig --show-secrets > ~/.config/vpn/gitops-ops.ovpn
+```
+
+### Clusters
+
+EKS clusters deploy after networking, from the separate `pulumi/clusters/` project, so they can be destroyed and recreated without touching networking. Update `clusters:networkingStackRef` and `clusters:opsStackRef` in `pulumi/clusters/Pulumi.<stack>.yaml` to your Pulumi org.
+
+```bash
+cd pulumi/clusters
+pulumi stack select ops  && pulumi up
+pulumi stack select qa   && pulumi up
+pulumi stack select prod && pulumi up
+```
+
+Teardown: run `pulumi destroy` on `prod` and `qa` before `ops`, because the apps clusters grant the ops Argo CD role access.
+
 | Stack | VPC CIDR | EKS cluster | Notes |
 |-------|----------|-------------|-------|
 | ops | 10.0.0.0/16 | `ops` (ops role: Argo CD, observability, CI/CD) | owns TGW + Client VPN |
 | qa | 10.1.0.0/16 | `qa-apps` (apps role: team workloads) | attaches to TGW |
 | prod | 10.2.0.0/16 | `prod-apps` (apps role: team workloads) | attaches to TGW |
 
-Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy); target group ARNs are stack outputs for TargetGroupBinding.
+Each cluster has an internet-facing NLB in the public subnets and an internal NLB in the private subnets (TCP 80/443 passthrough to Envoy); target group ARNs are stack outputs for TargetGroupBinding. The NLBs belong to the clusters stack, so their DNS names and target group ARNs change when a cluster is recreated.
 
-Retrieve the ops cluster kubeconfig after the ops stack deploys:
+Retrieve the ops cluster kubeconfig after the ops clusters stack deploys:
 
 ```bash
+cd pulumi/clusters
 pulumi stack select ops
 pulumi stack output kubeconfig --show-secrets > ~/.kube/ops-config
 export KUBECONFIG=~/.kube/ops-config
-```
-
-Connect the Client VPN with the generated client config (CA, client cert and key for the operator; treat as a secret):
-
-```bash
-pulumi stack select ops
-pulumi stack output vpnClientConfig --show-secrets > ~/.config/vpn/gitops-ops.ovpn
 ```
 
 Spoke clusters (qa, prod) only allow the API on 443 from the ops VPC CIDR (10.0.0.0/16); VPN clients reach them through the ops VPC via the Transit Gateway.
@@ -135,6 +150,8 @@ Spoke clusters (qa, prod) only allow the API on 443 from the ops VPC CIDR (10.0.
 Argo CD is the AWS-managed EKS capability on the ops cluster, signed in through IAM Identity Center. Clusters are registered by EKS ARN, and applications target them by name. Only the ops stack's private API is reachable, so connect the Client VPN first.
 
 ```bash
+cd pulumi/clusters
+
 # 1. Point kubectl at the ops cluster
 pulumi stack output kubeconfig --show-secrets --stack ops > ~/.kube/ops-config
 export KUBECONFIG=~/.kube/ops-config
@@ -155,5 +172,6 @@ done
 The URL is hosted by AWS. Get it from the ops stack and sign in through IAM Identity Center. Members of the admin group get the ADMIN role.
 
 ```bash
+cd pulumi/clusters
 pulumi stack output argocdServerUrl --stack ops
 ```

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/adammertz/gitops-infra/pulumi/networking/pkg/tags"
+	"github.com/adammertz/gitops-infra/pulumi/clusters/pkg/tags"
 	awseks "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/eks"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	awsvpc "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/vpc"
