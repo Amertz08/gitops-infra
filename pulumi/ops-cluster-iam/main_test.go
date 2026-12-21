@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,14 @@ func (m *recordingMocks) NewResource(args pulumi.MockResourceArgs) (string, reso
 	m.mu.Lock()
 	m.resources = append(m.resources, args)
 	m.mu.Unlock()
+	if args.TypeToken == "pulumi:pulumi:StackReference" {
+		return args.Name + "_id", resource.PropertyMap{
+			"outputs": resource.NewObjectProperty(resource.NewPropertyMapFromMap(map[string]interface{}{
+				"internalZoneId": "ZOPS",
+				"publicZoneId":   "ZOPSPUB",
+			})),
+		}, nil
+	}
 	return args.Name + "_id", args.Inputs.Copy(), nil
 }
 
@@ -35,7 +44,7 @@ func (m *recordingMocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, e
 
 func runOps(t *testing.T) []pulumi.MockResourceArgs {
 	t.Helper()
-	t.Setenv("PULUMI_CONFIG", `{"aws:region":"us-east-1"}`)
+	t.Setenv("PULUMI_CONFIG", `{"aws:region":"us-east-1","ops-cluster-iam:dnsStackRef":"org/dns/ops"}`)
 	m := &recordingMocks{}
 	if err := pulumi.RunErr(program, pulumi.WithMocks("ops-cluster-iam", "ops", m)); err != nil {
 		t.Fatalf("ops stack: %v", err)
@@ -84,6 +93,8 @@ func TestOpsClusterRoles(t *testing.T) {
 		"ops-karpenter-node-role":       "ec2.amazonaws.com",
 
 		"ops-ebs-csi-driver-role": "pods.eks.amazonaws.com",
+
+		"ops-external-dns-role": "pods.eks.amazonaws.com",
 	}
 	roles := ofType(rs, roleType)
 	if len(roles) != len(wantPrincipals) {
@@ -273,5 +284,50 @@ func TestOpsKarpenterControllerPolicies(t *testing.T) {
 	}
 	if !found {
 		t.Error("missing ops-karpenter-node-role")
+	}
+}
+
+func TestOpsExternalDnsPolicy(t *testing.T) {
+	var found []pulumi.MockResourceArgs
+	for _, r := range ofType(runOps(t), rolePolicyType) {
+		if r.Name == "ops-external-dns-route53" {
+			found = append(found, r)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("want 1 ops-external-dns-route53 policy, got %d", len(found))
+	}
+	r := found[0]
+	if got := r.Inputs[resource.PropertyKey("role")].StringValue(); got != "ops-external-dns-role_id" {
+		t.Errorf("role = %q, want ops-external-dns-role_id", got)
+	}
+	var doc struct {
+		Statement []struct {
+			Action   []string `json:"Action"`
+			Resource any      `json:"Resource"`
+		} `json:"Statement"`
+	}
+	if err := json.Unmarshal([]byte(r.Inputs[resource.PropertyKey("policy")].StringValue()), &doc); err != nil {
+		t.Fatalf("bad policy: %v", err)
+	}
+	if len(doc.Statement) != 2 {
+		t.Fatalf("want 2 statements, got %d", len(doc.Statement))
+	}
+	s0 := doc.Statement[0]
+	sort.Strings(s0.Action)
+	wantActions := []string{"route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:ListTagsForResources"}
+	if strings.Join(s0.Action, ",") != strings.Join(wantActions, ",") {
+		t.Errorf("statement 0 actions = %v, want %v", s0.Action, wantActions)
+	}
+	wantRes := []any{"arn:aws:route53:::hostedzone/ZOPS", "arn:aws:route53:::hostedzone/ZOPSPUB"}
+	if !reflect.DeepEqual(s0.Resource, wantRes) {
+		t.Errorf("statement 0 resources = %v, want %v", s0.Resource, wantRes)
+	}
+	s1 := doc.Statement[1]
+	if len(s1.Action) != 1 || s1.Action[0] != "route53:ListHostedZones" {
+		t.Errorf("statement 1 actions = %v", s1.Action)
+	}
+	if s1.Resource != "*" {
+		t.Errorf("statement 1 resource = %v, want *", s1.Resource)
 	}
 }

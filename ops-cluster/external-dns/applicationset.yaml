@@ -1,0 +1,64 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: ops-cluster-external-dns
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            gitops-infra/env: ops
+  template:
+    metadata:
+      name: ops-cluster-external-dns
+    spec:
+      project: default
+      source:
+        repoURL: https://kubernetes-sigs.github.io/external-dns
+        chart: external-dns
+        targetRevision: 1.24.0
+        helm:
+          releaseName: external-dns
+          valuesObject:
+            provider:
+              name: aws
+            sources:
+              - gateway-httproute
+            gatewayNamespace: envoy-gateway-system # only the public and private Gateways in ops-cluster/envoy-gateway/gateways
+            domainFilters:
+              - ops.internal
+              - ops.adammertz.com
+            policy: sync # deletes only records whose TXT owner is ops-cluster; Pulumi's apps.nlb records are never touched
+            registry: txt
+            txtOwnerId: ops-cluster
+            serviceAccount:
+              name: external-dns # bound to the ops-external-dns role by pulumi/ops-cluster (Pod Identity)
+            env:
+              - name: AWS_REGION
+                value: us-east-1
+            nodeSelector:
+              workload: infrastructure
+            resources:
+              requests: {cpu: 10m, memory: 64Mi}
+              limits: {memory: 128Mi}
+      destination:
+        name: '{{.name}}'
+        namespace: external-dns
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+        retry:
+          limit: 10
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m

@@ -40,6 +40,8 @@ type Args struct {
 	ExternalSecretsRoleArn pulumi.StringInput
 	// LokiRoleArn is this cluster's Loki role (from the ops-cluster-observability project), bound to monitoring/loki via Pod Identity.
 	LokiRoleArn pulumi.StringInput
+	// ExternalDnsRoleArn is this cluster's ExternalDNS role (from the ops-cluster-iam project), bound to external-dns/external-dns via Pod Identity.
+	ExternalDnsRoleArn pulumi.StringInput
 	// EbsCsiDriverRoleArn is this cluster's EBS CSI driver role (from the ops-cluster-iam project), bound to kube-system/ebs-csi-controller-sa via Pod Identity.
 	EbsCsiDriverRoleArn pulumi.StringInput
 }
@@ -254,6 +256,18 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		ServiceAccount: pulumi.String("loki"),
 		RoleArn:        args.LokiRoleArn,
 		Tags:           tags.Name(fmt.Sprintf("%s-loki-pod-identity", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	// ExternalDNS authenticates to Route53 through EKS Pod Identity.
+	_, err = awseks.NewPodIdentityAssociation(ctx, fmt.Sprintf("%s-external-dns-pod-identity", name), &awseks.PodIdentityAssociationArgs{
+		ClusterName:    cluster.Name,
+		Namespace:      pulumi.String("external-dns"),
+		ServiceAccount: pulumi.String("external-dns"),
+		RoleArn:        args.ExternalDnsRoleArn,
+		Tags:           tags.Name(fmt.Sprintf("%s-external-dns-pod-identity", name)),
 	}, opts...)
 	if err != nil {
 		return nil, err
