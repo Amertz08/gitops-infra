@@ -594,15 +594,14 @@ func TestOpsDnsRecords(t *testing.T) {
 		t.Errorf("ops-cluster stack creates %d zones, want 0 (owned by the dns project)", n)
 	}
 	recs := ofType(rs, "aws:route53/record:Record")
-	if len(recs) != 3 {
-		t.Fatalf("want 3 route53 records, got %d", len(recs))
+	if len(recs) != 2 {
+		t.Fatalf("want 2 route53 records, got %d", len(recs))
 	}
 	byName := map[string]pulumi.MockResourceArgs{}
 	for _, r := range recs {
 		byName[input(r, "name").StringValue()] = r
 	}
 	for _, c := range []struct{ name, zoneId, scheme string }{
-		{"*.ops.internal", "ZOPS", "-int-"},
 		{"apps.nlb.ops.internal", "ZOPS", "-int-"},
 		{"apps.nlb.ops.adammertz.com", "ZOPSPUB", "-pub-"},
 	} {

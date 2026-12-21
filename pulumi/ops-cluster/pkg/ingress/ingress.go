@@ -1,9 +1,9 @@
 // Package ingress creates the internet-facing and internal NLBs that pass TCP 80/443 through to
 // Envoy Gateway. Each NLB fronts one Gateway, whose Envoy Service is a NodePort Service with fixed
 // node ports; the target groups are instance targets on those ports, and the managed node group's
-// Auto Scaling group registers every node in them. The internal NLB is also published as `*.<zone>`
-// and `apps.nlb.<zone>` in the dns project's private zone, and the public NLB as `apps.nlb.<zone>`
-// in its public zone.
+// Auto Scaling group registers every node in them. The internal NLB is published as `apps.nlb.<zone>`
+// in the dns project's private zone and the public NLB as `apps.nlb.<zone>` in its public zone;
+// ExternalDNS (ops-cluster/external-dns) points each HTTPRoute hostname at these records.
 package ingress
 
 import (
@@ -57,22 +57,6 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 	internal, err := newNlb(ctx, args, "int", true, args.PrivateSubnetIds, args.InternalAllowedCidrs, InternalHttpNodePort, InternalHttpsNodePort, opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = route53.NewRecord(ctx, fmt.Sprintf("%s-internal-wildcard", args.Name), &route53.RecordArgs{
-		ZoneId: args.InternalZoneId,
-		Name:   pulumi.Sprintf("*.%s", args.InternalZoneName),
-		Type:   pulumi.String("A"),
-		Aliases: route53.RecordAliasArray{
-			&route53.RecordAliasArgs{
-				Name:                 internal.DnsName,
-				ZoneId:               internal.ZoneId,
-				EvaluateTargetHealth: pulumi.Bool(false),
-			},
-		},
-	}, opts...)
 	if err != nil {
 		return nil, err
 	}
