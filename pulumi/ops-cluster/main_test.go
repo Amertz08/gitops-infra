@@ -141,6 +141,7 @@ func iamOutputs() resource.PropertyMap {
 		"externalSecretsRoleArn":     "arn:aws:iam::111122223333:role/ops-external-secrets-role",
 		"karpenterControllerRoleArn": karpenterControllerRoleArn,
 		"karpenterNodeRoleArn":       karpenterNodeRoleArn,
+		"externalDnsRoleArn":         "arn:aws:iam::111122223333:role/ops-external-dns-role",
 		"ebsCsiDriverRoleArn":        "arn:aws:iam::111122223333:role/ops-ebs-csi-driver-role",
 	})
 }
