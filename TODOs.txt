@@ -1,4 +1,3 @@
-- ExternalDNS
 - App cluster OPS tooling
 - Cert manager IAM role
 - Private CA cert manager add on
