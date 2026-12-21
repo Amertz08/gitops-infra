@@ -48,6 +48,7 @@ type clusterIam struct {
 	clusterRoleArn, nodeRoleArn pulumi.StringOutput
 	externalSecretsRoleArn      pulumi.StringOutput
 	ebsCsiDriverRoleArn         pulumi.StringOutput
+	externalDnsRoleArn          pulumi.StringOutput
 
 	karpenterControllerRoleArn, karpenterNodeRoleArn pulumi.StringOutput
 }
@@ -65,6 +66,7 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 		nodeRoleArn:            stringOutput(ref, "nodeRoleArn"),
 		externalSecretsRoleArn: stringOutput(ref, "externalSecretsRoleArn"),
 		ebsCsiDriverRoleArn:    stringOutput(ref, "ebsCsiDriverRoleArn"),
+		externalDnsRoleArn:     stringOutput(ref, "externalDnsRoleArn"),
 
 		karpenterControllerRoleArn: stringOutput(ref, "karpenterControllerRoleArn"),
 		karpenterNodeRoleArn:       stringOutput(ref, "karpenterNodeRoleArn"),
@@ -184,6 +186,7 @@ func deployOps(ctx *pulumi.Context) error {
 		NodeRoleArn:            iam.nodeRoleArn,
 		ExternalSecretsRoleArn: iam.externalSecretsRoleArn,
 		LokiRoleArn:            obs.lokiRoleArn,
+		ExternalDnsRoleArn:     iam.externalDnsRoleArn,
 		EbsCsiDriverRoleArn:    iam.ebsCsiDriverRoleArn,
 		ArgoCd: eks.ArgoCdArgs{
 			IdcInstanceArn: cfg.Require("argocdIdcInstanceArn"),

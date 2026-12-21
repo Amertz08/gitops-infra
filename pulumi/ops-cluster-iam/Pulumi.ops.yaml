@@ -4,3 +4,4 @@ config:
     tags:
       Environment: ops
       ManagedBy: Pulumi
+  ops-cluster-iam:dnsStackRef: Amertz08/dns/ops

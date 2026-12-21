@@ -44,6 +44,8 @@ metadata:
   name: public
   namespace: envoy-gateway-system
   annotations:
+    # ExternalDNS publishes every HTTPRoute hostname on this Gateway as a CNAME to the public NLB record owned by pulumi/ops-cluster.
+    external-dns.kubernetes.io/target: apps.nlb.ops.adammertz.com
     argocd.argoproj.io/sync-wave: "1"
     argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
 spec:

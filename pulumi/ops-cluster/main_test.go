@@ -514,8 +514,8 @@ func TestOpsArgoCdCapability(t *testing.T) {
 
 func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 	rs := runStack(t)
-	if n := len(ofType(rs, podIdentityType)); n != 3 {
-		t.Fatalf("want 3 pod identity associations (external-secrets, karpenter, loki), got %d", n)
+	if n := len(ofType(rs, podIdentityType)); n != 4 {
+		t.Fatalf("want 4 pod identity associations (external-secrets, external-dns, karpenter, loki), got %d", n)
 	}
 	pias := withPrefix(ofType(rs, podIdentityType), "ops-external-secrets-pod-identity")
 	if len(pias) != 1 {
@@ -525,6 +525,25 @@ func TestOpsExternalSecretsPodIdentity(t *testing.T) {
 		"namespace":      "external-secrets",
 		"serviceAccount": "external-secrets",
 		"roleArn":        "arn:aws:iam::111122223333:role/ops-external-secrets-role",
+		"clusterName":    "ops-cluster",
+	}
+	for key, want := range checks {
+		if got := input(pias[0], key).StringValue(); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestOpsExternalDnsPodIdentity(t *testing.T) {
+	rs := runStack(t)
+	pias := withPrefix(ofType(rs, podIdentityType), "ops-external-dns-pod-identity")
+	if len(pias) != 1 {
+		t.Fatalf("want 1 external-dns pod identity association, got %d", len(pias))
+	}
+	checks := map[string]string{
+		"namespace":      "external-dns",
+		"serviceAccount": "external-dns",
+		"roleArn":        "arn:aws:iam::111122223333:role/ops-external-dns-role",
 		"clusterName":    "ops-cluster",
 	}
 	for key, want := range checks {

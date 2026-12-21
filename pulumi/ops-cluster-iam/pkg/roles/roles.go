@@ -16,6 +16,8 @@ type Args struct {
 	Name string
 	// Region is the AWS region; it scopes the Karpenter controller policies.
 	Region string
+	// ExternalDnsZoneIds are the Route53 hosted zones ExternalDNS may change (the dns project's ops.internal and ops.adammertz.com zones).
+	ExternalDnsZoneIds pulumi.StringArrayInput
 }
 
 type Outputs struct {
@@ -28,6 +30,8 @@ type Outputs struct {
 	KarpenterNodeRoleArn       pulumi.StringOutput
 
 	EbsCsiDriverRoleArn pulumi.StringOutput
+
+	ExternalDnsRoleArn pulumi.StringOutput
 }
 
 // podIdentityTrustPolicy is the trust policy of every role assumed through EKS Pod Identity.
@@ -52,6 +56,30 @@ func ssmReadPolicy(clusterName string) (string, error) {
 			"Action":   []string{"ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"},
 			"Resource": fmt.Sprintf("arn:aws:ssm:*:*:parameter/%s/*", clusterName),
 		}},
+	})
+	return string(b), err
+}
+
+// externalDnsPolicy lets ExternalDNS list hosted zones and read/change records only in the given zones.
+func externalDnsPolicy(zoneIds []string) (string, error) {
+	arns := make([]string, 0, len(zoneIds))
+	for _, id := range zoneIds {
+		arns = append(arns, "arn:aws:route53:::hostedzone/"+id)
+	}
+	b, err := json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{
+			map[string]any{
+				"Effect":   "Allow",
+				"Action":   []string{"route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets", "route53:ListTagsForResources"},
+				"Resource": arns,
+			},
+			map[string]any{
+				"Effect":   "Allow",
+				"Action":   []string{"route53:ListHostedZones"},
+				"Resource": "*",
+			},
+		},
 	})
 	return string(b), err
 }
@@ -262,7 +290,24 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	externalDnsRole, err := iam.NewRole(ctx, fmt.Sprintf("%s-external-dns-role", name), &iam.RoleArgs{
+		AssumeRolePolicy: pulumi.String(podIdentityDoc),
+		Tags:             tags.Name(fmt.Sprintf("%s-external-dns-role", name)),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = iam.NewRolePolicy(ctx, fmt.Sprintf("%s-external-dns-route53", name), &iam.RolePolicyArgs{
+		Role:   externalDnsRole.ID(),
+		Policy: args.ExternalDnsZoneIds.ToStringArrayOutput().ApplyT(externalDnsPolicy).(pulumi.StringOutput),
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Outputs{
+		ExternalDnsRoleArn:         externalDnsRole.Arn,
 		ClusterRoleArn:             clusterRole.Arn,
 		NodeRoleArn:                nodeRole.Arn,
 		ArgoCdRoleArn:              capRole.Arn,
