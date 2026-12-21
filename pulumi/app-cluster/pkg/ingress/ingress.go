@@ -2,6 +2,7 @@
 // pass TCP 80/443 through to Envoy, plus the policy that lets the AWS Load Balancer
 // Controller bind Envoy pods to the target groups (TargetGroupBinding). The controller
 // role itself lives in the cluster IAM projects, so it survives cluster destroy.
+// It also publishes each NLB as `apps.nlb.<zone>` in the dns project's public and private zones.
 package ingress
 
 import (
@@ -13,6 +14,7 @@ import (
 	awseks "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/eks"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/lb"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/route53"
 	awsvpc "github.com/pulumi/pulumi-aws/sdk/v7/go/aws/vpc"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
@@ -36,6 +38,11 @@ type Args struct {
 	// LbControllerRoleArn and LbControllerRoleName identify the controller role owned by the cluster IAM projects.
 	LbControllerRoleArn  pulumi.StringInput
 	LbControllerRoleName pulumi.StringInput
+	// InternalZoneId/InternalZoneName and PublicZoneId/PublicZoneName identify the <env>.internal private and <env>.adammertz.com public zones owned by the dns project.
+	InternalZoneId   pulumi.StringInput
+	InternalZoneName pulumi.StringInput
+	PublicZoneId     pulumi.StringInput
+	PublicZoneName   pulumi.StringInput
 }
 
 type Outputs struct {
@@ -49,6 +56,7 @@ type Outputs struct {
 
 type nlb struct {
 	dnsName          pulumi.StringOutput
+	zoneId           pulumi.StringOutput
 	httpTargetGroup  pulumi.StringOutput
 	httpsTargetGroup pulumi.StringOutput
 }
@@ -64,6 +72,13 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 	}
 
 	n := args.Name
+
+	if err := nlbAliasRecord(ctx, n+"-public-nlb-record", args.PublicZoneId, pulumi.Sprintf("apps.nlb.%s", args.PublicZoneName), pub.dnsName, pub.zoneId, opts...); err != nil {
+		return nil, err
+	}
+	if err := nlbAliasRecord(ctx, n+"-internal-nlb-record", args.InternalZoneId, pulumi.Sprintf("apps.nlb.%s", args.InternalZoneName), internal.dnsName, internal.zoneId, opts...); err != nil {
+		return nil, err
+	}
 
 	// Pulumi owns the NLBs, so the controller only describes and (de)registers targets.
 	_, err = iam.NewRolePolicy(ctx, fmt.Sprintf("%s-lbc-policy", n), &iam.RolePolicyArgs{
@@ -133,6 +148,21 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		InternalHttpTargetGroupArn:  internal.httpTargetGroup,
 		InternalHttpsTargetGroupArn: internal.httpsTargetGroup,
 	}, nil
+}
+
+// nlbAliasRecord publishes an NLB as an alias A record in a Route53 zone.
+func nlbAliasRecord(ctx *pulumi.Context, name string, zoneId, recordName pulumi.StringInput, dnsName, lbZoneId pulumi.StringOutput, opts ...pulumi.ResourceOption) error {
+	_, err := route53.NewRecord(ctx, name, &route53.RecordArgs{
+		ZoneId: zoneId,
+		Name:   recordName,
+		Type:   pulumi.String("A"),
+		Aliases: route53.RecordAliasArray{&route53.RecordAliasArgs{
+			Name:                 dnsName,
+			ZoneId:               lbZoneId,
+			EvaluateTargetHealth: pulumi.Bool(false),
+		}},
+	}, opts...)
+	return err
 }
 
 // newNlb creates one NLB with TCP 80/443 listeners forwarding to IP target groups on the
@@ -208,7 +238,7 @@ func newNlb(ctx *pulumi.Context, args Args, scheme string, internal bool, subnet
 		return nil, err
 	}
 
-	out := &nlb{dnsName: lbRes.DnsName}
+	out := &nlb{dnsName: lbRes.DnsName, zoneId: lbRes.ZoneId}
 	for _, l := range []struct {
 		suffix     string
 		port       int

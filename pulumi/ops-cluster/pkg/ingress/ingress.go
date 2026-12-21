@@ -2,7 +2,8 @@
 // Envoy Gateway. Each NLB fronts one Gateway, whose Envoy Service is a NodePort Service with fixed
 // node ports; the target groups are instance targets on those ports, and the managed node group's
 // Auto Scaling group registers every node in them. The internal NLB is also published as `*.<zone>`
-// in the dns project's private zone.
+// and `apps.nlb.<zone>` in the dns project's private zone, and the public NLB as `apps.nlb.<zone>`
+// in its public zone.
 package ingress
 
 import (
@@ -40,6 +41,9 @@ type Args struct {
 	// InternalZoneId and InternalZoneName identify the ops.internal private zone owned by the dns project.
 	InternalZoneId   pulumi.StringInput
 	InternalZoneName pulumi.StringInput
+	// PublicZoneId and PublicZoneName identify the ops.adammertz.com public zone owned by the dns project.
+	PublicZoneId   pulumi.StringInput
+	PublicZoneName pulumi.StringInput
 }
 
 type Outputs struct {
@@ -73,10 +77,34 @@ func New(ctx *pulumi.Context, args Args, opts ...pulumi.ResourceOption) (*Output
 		return nil, err
 	}
 
+	if err := nlbAliasRecord(ctx, args.Name+"-public-nlb-record", args.PublicZoneId, pulumi.Sprintf("apps.nlb.%s", args.PublicZoneName), pub.DnsName, pub.ZoneId, opts...); err != nil {
+		return nil, err
+	}
+	if err := nlbAliasRecord(ctx, args.Name+"-internal-nlb-record", args.InternalZoneId, pulumi.Sprintf("apps.nlb.%s", args.InternalZoneName), internal.DnsName, internal.ZoneId, opts...); err != nil {
+		return nil, err
+	}
+
 	return &Outputs{
 		PublicNlbDnsName:   pub.DnsName,
 		InternalNlbDnsName: internal.DnsName,
 	}, nil
+}
+
+// nlbAliasRecord creates an A alias record at recordName in the zone, pointing at an NLB.
+func nlbAliasRecord(ctx *pulumi.Context, name string, zoneId, recordName pulumi.StringInput, dnsName, lbZoneId pulumi.StringOutput, opts ...pulumi.ResourceOption) error {
+	_, err := route53.NewRecord(ctx, name, &route53.RecordArgs{
+		ZoneId: zoneId,
+		Name:   recordName,
+		Type:   pulumi.String("A"),
+		Aliases: route53.RecordAliasArray{
+			&route53.RecordAliasArgs{
+				Name:                 dnsName,
+				ZoneId:               lbZoneId,
+				EvaluateTargetHealth: pulumi.Bool(false),
+			},
+		},
+	}, opts...)
+	return err
 }
 
 // newNlb creates one NLB with TCP 80/443 listeners forwarding to instance target groups on the

@@ -68,6 +68,28 @@ func readIam(ctx *pulumi.Context, cfg *config.Config) (*clusterIam, error) {
 	}, nil
 }
 
+// dnsZones is what an app cluster stack reads from the dns stack of the same environment
+// (<env>.internal private zone, <env>.adammertz.com public zone).
+type dnsZones struct {
+	internalZoneId, internalZoneName pulumi.StringOutput
+	publicZoneId, publicZoneName     pulumi.StringOutput
+}
+
+func readDns(ctx *pulumi.Context, cfg *config.Config) (*dnsZones, error) {
+	ref, err := pulumi.NewStackReference(ctx, "dns-stack", &pulumi.StackReferenceArgs{
+		Name: pulumi.String(cfg.Require("dnsStackRef")),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &dnsZones{
+		internalZoneId:   stringOutput(ref, "internalZoneId"),
+		internalZoneName: stringOutput(ref, "internalZoneName"),
+		publicZoneId:     stringOutput(ref, "publicZoneId"),
+		publicZoneName:   stringOutput(ref, "publicZoneName"),
+	}, nil
+}
+
 func stringArrayOutput(ref *pulumi.StackReference, key string) pulumi.StringArrayOutput {
 	return ref.GetOutput(pulumi.String(key)).ApplyT(func(v any) ([]string, error) {
 		return toStrings(key, v)
@@ -119,6 +141,11 @@ func deployApps(ctx *pulumi.Context) error {
 		return err
 	}
 
+	dns, err := readDns(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
 	opsIamRef, err := pulumi.NewStackReference(ctx, "ops-iam-stack", &pulumi.StackReferenceArgs{
 		Name: pulumi.String(cfg.Require("opsIamStackRef")),
 	})
@@ -156,6 +183,10 @@ func deployApps(ctx *pulumi.Context) error {
 		InternalAllowedCidrs:   pulumi.StringArray{net.vpcCidr, opsCidr},
 		LbControllerRoleArn:    iam.lbcRoleArn,
 		LbControllerRoleName:   iam.lbcRoleName,
+		InternalZoneId:         dns.internalZoneId,
+		InternalZoneName:       dns.internalZoneName,
+		PublicZoneId:           dns.publicZoneId,
+		PublicZoneName:         dns.publicZoneName,
 	})
 	if err != nil {
 		return err

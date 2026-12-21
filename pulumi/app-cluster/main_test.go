@@ -24,6 +24,8 @@ const (
 	iamRoleType           = "aws:iam/role:Role"
 	stackRefType          = "pulumi:pulumi:StackReference"
 	ssmParamType          = "aws:ssm/parameter:Parameter"
+	recordType            = "aws:route53/record:Record"
+	zoneType              = "aws:route53/zone:Zone"
 
 	opsCapabilityRoleArn = "arn:aws:iam::111122223333:role/ops-argocd-capability-role"
 	clusterAdminPolicy   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
@@ -43,6 +45,9 @@ func (m *recordingMocks) NewResource(args pulumi.MockResourceArgs) (string, reso
 	switch args.TypeToken {
 	case stackRefType:
 		outs = resource.PropertyMap{"outputs": resource.NewObjectProperty(m.stackOutputs[args.Name])}
+	case nlbType:
+		outs["dnsName"] = resource.NewStringProperty(args.Name + ".elb.example")
+		outs["zoneId"] = resource.NewStringProperty("ZNLB")
 	case clusterType:
 		outs["arn"] = resource.NewStringProperty("arn:aws:eks:us-east-1:111122223333:cluster/" + outs["name"].StringValue())
 		outs["endpoint"] = resource.NewStringProperty("https://example.eks")
@@ -73,6 +78,7 @@ func stackConfig(stack string) map[string]string {
 		"app-cluster:eksNodeCount":       "2",
 		"app-cluster:networkingStackRef": "org/networking/" + stack,
 		"app-cluster:iamStackRef":        "org/app-cluster-iam/" + stack,
+		"app-cluster:dnsStackRef":        "org/dns/" + stack,
 		"app-cluster:opsIamStackRef":     "org/ops-cluster-iam/ops",
 	}
 }
@@ -100,6 +106,16 @@ func iamOutputs(stack string) resource.PropertyMap {
 	})
 }
 
+// dnsOutputs mirrors what the dns stack of the same environment exports.
+func dnsOutputs(stack string) resource.PropertyMap {
+	return resource.NewPropertyMapFromMap(map[string]interface{}{
+		"internalZoneId":   "ZINT-" + stack,
+		"internalZoneName": stack + ".internal",
+		"publicZoneId":     "ZPUB-" + stack,
+		"publicZoneName":   stack + ".adammertz.com",
+	})
+}
+
 func objectOf(t *testing.T, v resource.PropertyValue) resource.PropertyMap {
 	t.Helper()
 	if !v.IsObject() {
@@ -119,6 +135,7 @@ func runStack(t *testing.T, stack string) []pulumi.MockResourceArgs {
 	m := &recordingMocks{stackOutputs: map[string]resource.PropertyMap{
 		"networking-stack": networkingOutputs(stack, octet),
 		"iam-stack":        iamOutputs(stack),
+		"dns-stack":        dnsOutputs(stack),
 		"ops-iam-stack": resource.NewPropertyMapFromMap(map[string]interface{}{
 			"argocdCapabilityRoleArn": opsCapabilityRoleArn,
 		}),
@@ -477,8 +494,56 @@ func TestAppStackReferencesNoOpsCluster(t *testing.T) {
 			for _, r := range ofType(rs, stackRefType) {
 				refs = append(refs, r.Name)
 			}
-			if len(refs) != 3 || !sameSet(map[string]bool{"networking-stack": true, "iam-stack": true, "ops-iam-stack": true}, refs...) {
-				t.Errorf("stack references = %v, want exactly networking-stack, iam-stack, ops-iam-stack", refs)
+			if len(refs) != 4 || !sameSet(map[string]bool{"networking-stack": true, "iam-stack": true, "ops-iam-stack": true, "dns-stack": true}, refs...) {
+				t.Errorf("stack references = %v, want exactly networking-stack, iam-stack, ops-iam-stack, dns-stack", refs)
+			}
+		})
+	}
+}
+
+func TestAppNlbRecords(t *testing.T) {
+	for _, stack := range []string{"qa", "prod"} {
+		t.Run(stack, func(t *testing.T) {
+			rs := runStack(t, stack)
+			if zs := ofType(rs, zoneType); len(zs) != 0 {
+				t.Errorf("created %d zones, want 0 (owned by dns project)", len(zs))
+			}
+			records := ofType(rs, recordType)
+			if len(records) != 2 {
+				t.Fatalf("got %d records, want 2", len(records))
+			}
+			byName := map[string]pulumi.MockResourceArgs{}
+			for _, r := range records {
+				byName[input(r, "name").StringValue()] = r
+			}
+			want := []struct{ name, zoneId, alias string }{
+				{"apps.nlb." + stack + ".adammertz.com", "ZPUB-" + stack, stack + "-apps-pub-nlb.elb.example"},
+				{"apps.nlb." + stack + ".internal", "ZINT-" + stack, stack + "-apps-int-nlb.elb.example"},
+			}
+			for _, w := range want {
+				r, ok := byName[w.name]
+				if !ok {
+					t.Errorf("no record named %s", w.name)
+					continue
+				}
+				if got := input(r, "type").StringValue(); got != "A" {
+					t.Errorf("%s type = %s, want A", w.name, got)
+				}
+				if got := input(r, "zoneId").StringValue(); got != w.zoneId {
+					t.Errorf("%s zoneId = %s, want %s", w.name, got, w.zoneId)
+				}
+				aliases := input(r, "aliases").ArrayValue()
+				if len(aliases) != 1 {
+					t.Errorf("%s has %d aliases, want 1", w.name, len(aliases))
+					continue
+				}
+				a := objectOf(t, aliases[0])
+				if got := a["name"].StringValue(); got != w.alias {
+					t.Errorf("%s alias name = %s, want %s", w.name, got, w.alias)
+				}
+				if got := a["zoneId"].StringValue(); got != "ZNLB" {
+					t.Errorf("%s alias zoneId = %s, want ZNLB", w.name, got)
+				}
 			}
 		})
 	}
