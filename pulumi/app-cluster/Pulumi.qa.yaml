@@ -7,5 +7,6 @@ config:
   app-cluster:networkingStackRef: Amertz08/networking/qa
   app-cluster:opsIamStackRef: Amertz08/ops-cluster-iam/ops
   app-cluster:iamStackRef: Amertz08/app-cluster-iam/qa
+  app-cluster:dnsStackRef: Amertz08/dns/qa
   app-cluster:eksInstanceType: m5.large
   app-cluster:eksNodeCount: 2

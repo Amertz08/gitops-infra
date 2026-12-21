@@ -86,21 +86,23 @@ func readObservability(ctx *pulumi.Context, cfg *config.Config) (*clusterObserva
 	return &clusterObservability{lokiRoleArn: stringOutput(ref, "lokiRoleArn")}, nil
 }
 
-// internalDns is what the ops cluster stack reads from the dns stack that owns the ops.internal private zone.
-type internalDns struct {
-	zoneId, zoneName pulumi.StringOutput
+// dnsZones is what the ops cluster stack reads from the dns stack that owns the ops.internal private zone and the ops.adammertz.com public zone.
+type dnsZones struct {
+	internalZoneId, internalZoneName, publicZoneId, publicZoneName pulumi.StringOutput
 }
 
-func readDns(ctx *pulumi.Context, cfg *config.Config) (*internalDns, error) {
+func readDns(ctx *pulumi.Context, cfg *config.Config) (*dnsZones, error) {
 	ref, err := pulumi.NewStackReference(ctx, "dns-stack", &pulumi.StackReferenceArgs{
 		Name: pulumi.String(cfg.Require("dnsStackRef")),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &internalDns{
-		zoneId:   stringOutput(ref, "internalZoneId"),
-		zoneName: stringOutput(ref, "internalZoneName"),
+	return &dnsZones{
+		internalZoneId:   stringOutput(ref, "internalZoneId"),
+		internalZoneName: stringOutput(ref, "internalZoneName"),
+		publicZoneId:     stringOutput(ref, "publicZoneId"),
+		publicZoneName:   stringOutput(ref, "publicZoneName"),
 	}, nil
 }
 
@@ -217,8 +219,10 @@ func deployOps(ctx *pulumi.Context) error {
 		ClusterSecurityGroupId: eksOut.ClusterSecurityGroupId,
 		NodeAsgName:            eksOut.NodeGroupAsgName,
 		InternalAllowedCidrs:   internal,
-		InternalZoneId:         dns.zoneId,
-		InternalZoneName:       dns.zoneName,
+		InternalZoneId:         dns.internalZoneId,
+		InternalZoneName:       dns.internalZoneName,
+		PublicZoneId:           dns.publicZoneId,
+		PublicZoneName:         dns.publicZoneName,
 	})
 	if err != nil {
 		return err

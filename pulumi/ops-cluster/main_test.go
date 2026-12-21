@@ -127,6 +127,8 @@ func dnsOutputs() resource.PropertyMap {
 	return resource.NewPropertyMapFromMap(map[string]interface{}{
 		"internalZoneId":   "ZOPS",
 		"internalZoneName": "ops.internal",
+		"publicZoneId":     "ZOPSPUB",
+		"publicZoneName":   "ops.adammertz.com",
 	})
 }
 
@@ -586,32 +588,48 @@ func TestOpsEbsCsiDriverAddon(t *testing.T) {
 	}
 }
 
-func TestOpsInternalWildcardRecord(t *testing.T) {
+func TestOpsDnsRecords(t *testing.T) {
 	rs := runStack(t)
 	if n := len(ofType(rs, "aws:route53/zone:Zone")); n != 0 {
 		t.Errorf("ops-cluster stack creates %d zones, want 0 (owned by the dns project)", n)
 	}
 	recs := ofType(rs, "aws:route53/record:Record")
-	if len(recs) != 1 {
-		t.Fatalf("want 1 route53 record, got %d", len(recs))
+	if len(recs) != 3 {
+		t.Fatalf("want 3 route53 records, got %d", len(recs))
 	}
-	checks := map[string]string{"name": "*.ops.internal", "type": "A", "zoneId": "ZOPS"}
-	for key, want := range checks {
-		if got := input(recs[0], key).StringValue(); got != want {
-			t.Errorf("%s = %q, want %q", key, got, want)
+	byName := map[string]pulumi.MockResourceArgs{}
+	for _, r := range recs {
+		byName[input(r, "name").StringValue()] = r
+	}
+	for _, c := range []struct{ name, zoneId, scheme string }{
+		{"*.ops.internal", "ZOPS", "-int-"},
+		{"apps.nlb.ops.internal", "ZOPS", "-int-"},
+		{"apps.nlb.ops.adammertz.com", "ZOPSPUB", "-pub-"},
+	} {
+		r, ok := byName[c.name]
+		if !ok {
+			t.Errorf("missing record %q", c.name)
+			continue
 		}
-	}
-	aliases := input(recs[0], "aliases")
-	if !aliases.IsArray() || len(aliases.ArrayValue()) != 1 {
-		t.Fatalf("aliases = %v, want exactly one", aliases)
-	}
-	alias := objectOf(t, aliases.ArrayValue()[0])
-	if got := alias["zoneId"].StringValue(); got != "ZNLB" {
-		t.Errorf("alias zoneId = %q, want ZNLB", got)
-	}
-	name := alias["name"].StringValue()
-	if !strings.HasSuffix(name, ".elb.example") || !strings.Contains(name, "-int-") {
-		t.Errorf("alias name = %q, want the internal NLB", name)
+		if got := input(r, "type").StringValue(); got != "A" {
+			t.Errorf("%s type = %q, want A", c.name, got)
+		}
+		if got := input(r, "zoneId").StringValue(); got != c.zoneId {
+			t.Errorf("%s zoneId = %q, want %q", c.name, got, c.zoneId)
+		}
+		aliases := input(r, "aliases")
+		if !aliases.IsArray() || len(aliases.ArrayValue()) != 1 {
+			t.Errorf("%s aliases = %v, want exactly one", c.name, aliases)
+			continue
+		}
+		alias := objectOf(t, aliases.ArrayValue()[0])
+		if got := alias["zoneId"].StringValue(); got != "ZNLB" {
+			t.Errorf("%s alias zoneId = %q, want ZNLB", c.name, got)
+		}
+		an := alias["name"].StringValue()
+		if !strings.HasSuffix(an, ".elb.example") || !strings.Contains(an, c.scheme) {
+			t.Errorf("%s alias name = %q, want NLB containing %q", c.name, an, c.scheme)
+		}
 	}
 }
 
