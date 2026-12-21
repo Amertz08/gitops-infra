@@ -11,6 +11,8 @@ import (
 
 func main() { pulumi.Run(program) }
 
+const publicApex = "adammertz.com"
+
 func program(ctx *pulumi.Context) error {
 	env := ctx.Stack()
 	switch env {
@@ -53,6 +55,19 @@ func program(ctx *pulumi.Context) error {
 
 	ctx.Export("internalZoneId", zone.ZoneId)
 	ctx.Export("internalZoneName", zone.Name)
+
+	// Public zone: no Vpcs, so Route53 treats it as public. Delegate from the apex with NS records set to publicZoneNameServers.
+	publicZone, err := route53.NewZone(ctx, env+"-public-zone", &route53.ZoneArgs{
+		Name:    pulumi.String(env + "." + publicApex),
+		Comment: pulumi.String(fmt.Sprintf("Public names for the %s environment; delegate from %s with NS records set to publicZoneNameServers", env, publicApex)),
+		Tags:    tags.Name(env + "-public-zone"),
+	})
+	if err != nil {
+		return err
+	}
+	ctx.Export("publicZoneId", publicZone.ZoneId)
+	ctx.Export("publicZoneName", publicZone.Name)
+	ctx.Export("publicZoneNameServers", publicZone.NameServers)
 	return nil
 }
 

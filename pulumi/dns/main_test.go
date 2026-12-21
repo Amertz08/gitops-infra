@@ -79,16 +79,34 @@ func vpcIds(t *testing.T, z pulumi.MockResourceArgs) []string {
 	return ids
 }
 
+func zoneNamed(t *testing.T, rs []pulumi.MockResourceArgs, name string) pulumi.MockResourceArgs {
+	t.Helper()
+	for _, z := range ofType(rs, zoneType) {
+		if z.Inputs["name"].StringValue() == name {
+			return z
+		}
+	}
+	t.Fatalf("no zone named %q", name)
+	return pulumi.MockResourceArgs{}
+}
+
+func checkPublicZone(t *testing.T, rs []pulumi.MockResourceArgs, env string) {
+	t.Helper()
+	z := zoneNamed(t, rs, env+".adammertz.com")
+	if z.Inputs.HasValue("vpcs") && len(z.Inputs["vpcs"].ArrayValue()) != 0 {
+		t.Errorf("public zone has VPCs: %v", z.Inputs["vpcs"])
+	}
+	if got := z.Inputs["tags"].ObjectValue()["Name"].StringValue(); got != env+"-public-zone" {
+		t.Errorf("public Name tag = %q", got)
+	}
+}
+
 func checkZone(t *testing.T, rs []pulumi.MockResourceArgs, env string, wantVpcs, wantRefs []string) {
 	t.Helper()
-	zones := ofType(rs, zoneType)
-	if len(zones) != 1 {
-		t.Fatalf("want 1 zone, got %d", len(zones))
+	if n := len(ofType(rs, zoneType)); n != 2 {
+		t.Fatalf("want 2 zones, got %d", n)
 	}
-	z := zones[0]
-	if got := z.Inputs["name"].StringValue(); got != env+".internal" {
-		t.Errorf("zone name = %q", got)
-	}
+	z := zoneNamed(t, rs, env+".internal")
 	if got := vpcIds(t, z); !reflect.DeepEqual(got, wantVpcs) {
 		t.Errorf("vpcs = %v, want %v", got, wantVpcs)
 	}
@@ -114,6 +132,7 @@ func TestOpsZone(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkZone(t, rs, "ops", []string{"ops-vpc_id"}, []string{"networking-stack"})
+	checkPublicZone(t, rs, "ops")
 }
 
 func TestSpokeZones(t *testing.T) {
@@ -130,6 +149,7 @@ func TestSpokeZones(t *testing.T) {
 			want := []string{env + "-vpc_id", "ops-vpc_id"}
 			sort.Strings(want)
 			checkZone(t, rs, env, want, []string{"networking-stack", "ops-networking-stack"})
+			checkPublicZone(t, rs, env)
 		})
 	}
 }
